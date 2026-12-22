@@ -1,0 +1,5 @@
+tests:
+  fpga_reg_tests.access:
+    platform_allow:
+      - qemu_cortex_a9
+    tags: fpga_reg

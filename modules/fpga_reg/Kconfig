@@ -1,0 +1,20 @@
+config FPGA_REG
+	bool "Enable the fpga_reg lib"
+	imply KERNEL_DIRECT_MAP
+	help
+	  32-bit register access to a physical register space, for example
+	  the PL peripherals of a Zynq. With KERNEL_DIRECT_MAP, the virtual
+	  address is equal to the physical address.
+
+config FPGA_REG_MAX_SIZE
+	hex "Largest register space of one fpga_reg object (bytes)"
+	depends on FPGA_REG
+	default 0x1000000
+	help
+	  A mapping failure in the kernel causes k_panic(). fpga_reg_init()
+	  returns -EINVAL for a larger size. On the Cortex-A9 MMU, each MB of
+	  mapping uses one L2 page table (CONFIG_ARM_MMU_NUM_L2_TABLES).
+
+module = FPGA_REG
+module-str = "fpga_reg"
+source "subsys/logging/Kconfig.template.log_config"
