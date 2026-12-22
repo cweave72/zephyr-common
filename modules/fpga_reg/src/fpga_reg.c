@@ -24,6 +24,9 @@ LOG_MODULE_REGISTER(fpga_reg, CONFIG_FPGA_REG_LOG_LEVEL);
 #define FPGA_REG_MAP_FLAGS  K_MEM_CACHE_NONE
 #endif
 
+/** @brief State bit of a maskselect write word (WbReg32). */
+#define MASKSELECT_STATE    BIT(0)
+
 /** @brief Address of the register at offset from the register base. */
 #define REG_ADDR(reg, offset)   ((reg)->map_base + (offset))
 
@@ -151,6 +154,65 @@ fpga_reg_writeArray32(
 }
 
 /******************************************************************************
+    [docimport fpga_reg_readbit]
+*//**
+    @brief Reads the state of the bit that mask selects. For a WbReg32
+    maskselect register, the read value has the register bits in bits 31..1,
+    so use the same mask as for fpga_reg_writebit().
+    @param[in] reg  fpga_reg_t object.
+    @param[in] offset  Register offset from base.
+    @param[in] mask  Bit select mask. Use one bit. With more bits, the state
+    is 1 if one or more of the bits is 1.
+    @return 1 if the bit is 1, 0 if the bit is 0. An access error returns 0
+    and writes an error log message.
+******************************************************************************/
+uint8_t
+fpga_reg_readbit(fpga_reg_t *reg, uint32_t offset, uint32_t mask)
+{
+    uint32_t val;
+
+    if (fpga_reg_read32(reg, offset, &val) != 0)
+    {
+        return 0;
+    }
+
+    return ((val & mask) != 0) ? 1 : 0;
+}
+
+/******************************************************************************
+    [docimport fpga_reg_writebit]
+*//**
+    @brief Maskselect write (WbReg32 CTRL, ICREG, and CCREG registers).
+    Writes one word: bits 31..1 are the mask, bit 0 is the state. The
+    hardware sets the register bits that the mask selects to the state. The
+    other register bits do not change. There is no read.
+    @param[in] reg  fpga_reg_t object.
+    @param[in] offset  Register offset from base.
+    @param[in] mask  Register bits to change (bits 31..1). Bit 0 must be 0.
+    @param[in] state  0: clear the bits. Other values: set the bits.
+    @return -EINVAL on error (also if mask is 0 or bit 0 of mask is 1).
+    @note The write is one bus access. Thus it is atomic with other bus
+    masters (for example Linux on CPU0).
+******************************************************************************/
+int
+fpga_reg_writebit(
+    fpga_reg_t *reg,
+    uint32_t offset,
+    uint32_t mask,
+    uint8_t state)
+{
+    /* Bit 0 of the write word is the state. The mask uses bits 31..1. */
+    if ((mask == 0) || ((mask & MASKSELECT_STATE) != 0))
+    {
+        LOG_ERR("mask must select bits 31..1 only (0x%08x).", mask);
+        return -EINVAL;
+    }
+
+    return fpga_reg_write32(reg, offset,
+        mask | ((state != 0) ? MASKSELECT_STATE : 0));
+}
+
+/******************************************************************************
     [docimport fpga_reg_init_dev]
 *//**
     @brief Initializes an fpga_reg object with a specified device.
@@ -168,7 +230,9 @@ fpga_reg_init_dev(
     uint32_t base_addr,
     uint32_t size)
 {
-    /* Set safe values first. fpga_reg_deinit() can then run at any time. */
+    /* Set safe values first. fpga_reg_deinit() and the lock can then run at
+       any time, also after an init error. */
+    k_mutex_init(&reg->lock);
     reg->mapped = false;
     reg->map_base = 0;
     reg->base_addr = base_addr;
