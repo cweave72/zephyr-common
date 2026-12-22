@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# ADALM-PLUTO CPU1 board options.
+
+config BOARD_PLUTO_CPU1
+	# Linux owns the GIC distributor. The board supplies an interrupt
+	# controller layer that writes only the CPU1 registers and the
+	# registers of the interrupts that Zephyr owns (gic_amp.c).
+	select ARM_CUSTOM_INTERRUPT_CONTROLLER
+	# The arch timer driver depends on GIC. GIC alone adds no driver. The
+	# upstream driver needs GIC_V1, which is off because the node is disabled.
+	select GIC
+	select SERIAL_HAS_DRIVER
+
+if BOARD_PLUTO_CPU1
+
+config PLUTO_CPU1_TRACE_CONSOLE
+	bool "Console output to the remoteproc trace buffer"
+	select RAM_CONSOLE
+	help
+	  Write the console output to the RAM console buffer. The resource
+	  table then has a trace entry for this buffer. Linux shows the buffer
+	  in /sys/kernel/debug/remoteproc/remoteproc0/trace0. Use this option
+	  when no serial cable is connected. Set CONFIG_UART_CONSOLE=n with it.
+
+endif # BOARD_PLUTO_CPU1

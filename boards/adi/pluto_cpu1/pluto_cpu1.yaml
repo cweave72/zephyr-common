@@ -1,0 +1,9 @@
+identifier: pluto_cpu1
+name: ADALM-PLUTO CPU1 (AMP)
+type: mcu
+arch: arm
+toolchain:
+  - zephyr
+ram: 14336
+supported: []
+vendor: adi

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# The A9 global timer. Linux sets the shared prescaler to 2. The timer clock is
+# CPU_3x2x (333.33 MHz) / 2.
+CONFIG_ARM_ARCH_TIMER=y
+CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC=166666665
+
+# The SoC reset hook sets VBAR to 0 and writes the SLCR. Linux owns both.
+# early_init.c sets the vector base and invalidates the L1 caches.
+CONFIG_SOC_RESET_HOOK=n
+
+# Console on the PS UART1, transmit only (uart_tx_shared.c).
+CONFIG_SERIAL=y
+CONFIG_CONSOLE=y
+CONFIG_UART_CONSOLE=y

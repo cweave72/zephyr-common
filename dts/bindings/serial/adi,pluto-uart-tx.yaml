@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Transmit-only access to a Zynq PS UART (Cadence UART) that another
+  operating system owns. The driver does not reset or configure the UART.
+  It does not use the RX path or the interrupt. It waits for space in the TX
+  FIFO and writes one character. The other operating system sets the baud
+  rate and the frame format.
+
+compatible: "adi,pluto-uart-tx"
+
+include: base.yaml
+
+properties:
+  reg:
+    required: true
+
+  line-prefix:
+    type: string
+    default: ""
+    description: |
+      Text that the driver writes at the start of each line. Use it to
+      identify the lines of this CPU in the shared console output.

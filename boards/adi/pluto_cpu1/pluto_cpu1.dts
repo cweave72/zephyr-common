@@ -1,0 +1,94 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ADALM-PLUTO (Rev.B, XC7Z010): Zephyr on CPU1. Linux runs on CPU0 and owns
+ * the GIC distributor, the SCU, the L2 cache controller, the SLCR, the PS
+ * GPIO controller, and the PS UART configuration. See README.md.
+ */
+
+/dts-v1/;
+#include <xilinx/zynq7000.dtsi>
+
+/ {
+	model = "ADALM-PLUTO CPU1 (AMP)";
+	compatible = "adi,pluto-cpu1", "xlnx,zynq-7000";
+
+	#address-cells = <1>;
+	#size-cells = <1>;
+
+	chosen {
+		zephyr,sram = &sram0;
+		zephyr,console = &uart1;
+		zephyr,ram-console = &ram_console;
+		zephyr,ocm = &ocm_high;
+	};
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu0: cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a9";
+			reg = <0>;
+		};
+
+		cpu1: cpu@1 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a9";
+			reg = <1>;
+		};
+	};
+
+	/*
+	 * The Linux AMP device tree reserves 0x1f000000..0x1fffffff (no-map)
+	 * for CPU1. All nodes below must stay in this area.
+	 */
+	sram0: memory@1f000000 {
+		compatible = "mmio-sram";
+		reg = <0x1f000000 DT_SIZE_M(14)>;
+	};
+
+	/* Reserved for the Linux-Zephyr FIFO data pipe. Not used yet. */
+	amp_pipe: memory@1fe00000 {
+		compatible = "zephyr,memory-region";
+		reg = <0x1fe00000 DT_SIZE_M(1)>;
+		zephyr,memory-region = "AMP_PIPE";
+	};
+
+	/* RAM console. The resource table points the remoteproc trace here. */
+	ram_console: memory@1ff00000 {
+		compatible = "zephyr,memory-region";
+		reg = <0x1ff00000 DT_SIZE_K(16)>;
+		zephyr,memory-region = "RAM_CONSOLE";
+	};
+};
+
+/*
+ * Linux owns the distributor. gic_amp.c gets the register addresses from
+ * this node. The upstream GIC driver must not run.
+ */
+&gic {
+	status = "disabled";
+};
+
+/* Linux owns the SLCR and the MIO pin configuration. */
+&slcr {
+	status = "disabled";
+};
+
+&pinctrl0 {
+	status = "disabled";
+};
+
+/*
+ * The Linux console UART (ttyPS0). Zephyr writes the TX FIFO only. Linux
+ * owns the configuration, the RX path, and the interrupt.
+ */
+&uart1 {
+	compatible = "adi,pluto-uart-tx";
+	status = "okay";
+	/delete-property/ interrupts;
+	/delete-property/ interrupt-names;
+	line-prefix = "[cpu1] ";
+};

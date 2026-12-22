@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# ADALM-PLUTO CPU1 default values.
+
+if BOARD_PLUTO_CPU1
+
+# The trace console has no log backend. The minimal log mode sends the log
+# messages through printk to the RAM console.
+choice LOG_MODE
+	default LOG_MODE_MINIMAL if PLUTO_CPU1_TRACE_CONSOLE
+endchoice
+
+endif # BOARD_PLUTO_CPU1

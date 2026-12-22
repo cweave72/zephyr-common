@@ -1,0 +1,6 @@
+board:
+  name: pluto_cpu1
+  full_name: ADALM-PLUTO CPU1 (AMP)
+  vendor: adi
+  socs:
+  - name: xc7z010

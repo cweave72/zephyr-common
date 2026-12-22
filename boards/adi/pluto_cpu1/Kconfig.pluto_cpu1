@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# ADALM-PLUTO CPU1: Zephyr on Zynq CPU1. Linux runs on CPU0.
+
+config BOARD_PLUTO_CPU1
+	select SOC_XILINX_XC7Z010
