@@ -1,0 +1,5 @@
+tests:
+  WbIrqCtrl_tests.dispatch:
+    platform_allow:
+      - qemu_cortex_a9
+    tags: WbIrqCtrl

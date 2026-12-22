@@ -1,0 +1,20 @@
+config WBIRQCTRL
+	bool "Enable the WbIrqCtrl lib"
+	select FPGA_REG
+	help
+	  Driver for the WbIrqCtrl HDL module (Wishbone IRQ controller). The
+	  application connects WbIrqCtrl_ISR() to the GIC interrupt of the
+	  controller output with IRQ_CONNECT().
+
+config WBIRQCTRL_NUM_IRQS
+	int "Number of IRQs of the controller"
+	depends on WBIRQCTRL
+	range 1 31
+	default 31
+	help
+	  Set to the NUM_IRQS generic of the WbIrqCtrl HDL module. IRQ
+	  numbers are 1 to WBIRQCTRL_NUM_IRQS.
+
+module = WBIRQCTRL
+module-str = "WbIrqCtrl"
+source "subsys/logging/Kconfig.template.log_config"
