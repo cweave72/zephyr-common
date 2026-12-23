@@ -40,8 +40,11 @@ void relocate_vector_table(void)
 	__set_ACTLR(__get_ACTLR() | ACTLR_SMP_Msk);
 	__ISB();
 
-	/* Use VBAR, not the high vectors at 0xffff0000. */
-	__set_SCTLR(__get_SCTLR() & ~SCTLR_V_Msk);
+	/*
+	 * Use VBAR, not the high vectors at 0xffff0000. Enable the branch
+	 * prediction. It is off after a reset, and Zephyr does not enable it.
+	 */
+	__set_SCTLR((__get_SCTLR() & ~SCTLR_V_Msk) | SCTLR_Z_Msk);
 	__set_VBAR((uint32_t)pluto_cpu1_vectors);
 
 	__DSB();
