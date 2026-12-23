@@ -1,0 +1,5 @@
+tests:
+  fastmemcpy_tests.copy:
+    platform_allow:
+      - qemu_cortex_a9
+    tags: memcpy

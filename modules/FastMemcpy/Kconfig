@@ -1,0 +1,9 @@
+config FASTMEMCPY
+	bool "Fast memcpy() for ARMv7-A"
+	default y if BOARD_PLUTO_CPU1
+	depends on ARMV7_A && !BIG_ENDIAN
+	help
+	  Other architectures keep the memcpy() of their C library.
+
+	  Replaces the memcpy() of the C library. The version in the toolchain
+	  copies one byte at a time. This version copies 32 bytes at a time.
