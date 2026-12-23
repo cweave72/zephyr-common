@@ -147,7 +147,7 @@ address.
 | Range                     | Size    | Device tree node | Use                                  |
 | ------------------------- | ------- | ---------------- | ------------------------------------ |
 | `0x1F000000`–`0x1FDFFFFF` | 14 MB   | `sram0`          | Zephyr image, data, heap, and stacks |
-| `0x1FE00000`–`0x1FEFFFFF` | 1 MB    | `amp_pipe`       | Reserved for the Linux-Zephyr FIFO   |
+| `0x1FE00000`–`0x1FEFFFFF` | 1 MB    | `amp_pipe`       | AMP pipe between Linux and Zephyr    |
 | `0x1FF00000`–`0x1FF03FFF` | 16 KB   | `ram_console`    | RAM console buffer (trace option)    |
 | `0x1FF04000`–`0x1FFFFFFF` | 1008 KB | (none)           | Free, reserved for vrings and RPMsg  |
 
@@ -156,10 +156,10 @@ The reasons for this layout:
 - **14 MB for Zephyr.** The hello application uses less than 200 KB. 14 MB
   gives space for network buffers and large applications and leaves 2 MB of
   the carve-out for shared memory.
-- **The FIFO area is reserved now.** A later step adds a FIFO data pipe
-  between Linux and Zephyr. Both sides must use the same address. If the
-  area exists from the start, the Zephyr memory does not have to move later,
-  and old and new programs agree on the addresses.
+- **The AMP pipe has its own area.** Linux maps the pipe as cacheable memory,
+  but remoteproc maps its areas as non-cacheable memory. One area must not
+  have two different mappings. Thus the Linux device tree gives this area to
+  the `amp-pipe` module and not to remoteproc.
 - **The RAM console has a fixed address.** Linux reads the trace buffer at
   the address in the resource table. A fixed device tree node keeps the
   buffer out of the Zephyr RAM, and Zephyr can map it non-cacheable (see
@@ -211,7 +211,8 @@ step tells what occurs and which board file is responsible.
       D-cache (see 6.4);
    2. sets ACTLR.SMP (see 6.6);
    3. clears SCTLR.V, so that the core uses VBAR and not the high vectors;
-   4. writes the address of the board vector table to VBAR (see 6.2 and
+   4. sets SCTLR.Z, which enables the branch prediction (see 6.7);
+   5. writes the address of the board vector table to VBAR (see 6.2 and
       6.5).
 7. **Zephyr starts the interrupt layer and the MMU.** `z_prep_c()` calls
    `z_soc_irq_init()` (`gic_amp.c`, see chapter 7) and then
@@ -222,7 +223,8 @@ step tells what occurs and which board file is responsible.
 ## 6. Changes to the upstream Zynq support
 
 The upstream SoC support (`soc/xlnx/zynq7000`) and the Cortex-A
-architecture code have six behaviors that break Linux or CPU1 in AMP. This
+architecture code have seven behaviors that break Linux or CPU1 in AMP, or make
+CPU1 slow. This
 chapter describes each behavior, its effect, the board change, and why the
 board uses this change.
 
@@ -347,14 +349,29 @@ operate in the L1 cache.
 a non-shareable mapping would need a patch. The Xilinx standalone BSP
 (`boot.S`) also sets ACTLR.SMP for a program on CPU1. The SMP bit is a register of CPU1
 only. It does not change the SCU, which Linux enabled. The setting also
-makes the CPU1 L1 cache coherent with CPU0, which the shared memory FIFO
-needs later.
+makes the CPU1 L1 cache coherent with CPU0, which the AMP pipe needs (7.4).
 
 The board does not set ACTLR.FW (bit 0), although the Xilinx BSP sets it.
 With FW = 1, CPU1 sends its cache and TLB maintenance operations to CPU0 too. Zephyr would then invalidate
 TLB entries and cache lines of Linux.
 
-### 6.7 Other hardware that the board does not touch
+### 6.7 The branch prediction stays off
+
+**Upstream behavior.** The Cortex-A startup code does not set SCTLR.Z. The
+bit is 0 after a reset.
+
+**Effect.** CPU1 runs without branch prediction. The program operates
+correctly, but loops are slow. The AMP pipe moved 27.6 MB/s in each direction.
+With the branch prediction, it moved 104 MB/s. Both values are from before the
+fast `memcpy()` (15.2).
+
+**Board change.** `early_init.c` sets SCTLR.Z after it invalidates the branch
+target cache.
+
+**Why this change.** On the Zybo, u-boot can enable the branch prediction
+before Zephyr starts. CPU1 starts from a reset, so the board must do it.
+
+### 6.8 Other hardware that the board does not touch
 
 | Hardware                        | What the board does                                     | Why                                      |
 | ------------------------------- | ------------------------------------------------------- | ---------------------------------------- |
@@ -399,6 +416,8 @@ application uses no SPI.
 
 | Interrupt                | ID    | Owner                               |
 | ------------------------ | ----- | ----------------------------------- |
+| SGI 0 to 7               | 0–7   | Linux                               |
+| SGI 15                   | 15    | AMP pipe doorbell, each direction   |
 | Global timer (PPI 11)    | 27    | Zephyr (CPU1 comparator)            |
 | Private timer (TWD)      | 29    | Linux (CPU0)                        |
 | PL to PS `IRQ_F2P[7:0]`  | 61–68 | Linux or Zephyr, one owner per line |
@@ -421,6 +440,22 @@ The board accepts this risk. Linux writes the register only when a driver
 requests an interrupt, usually at boot. Zephyr writes it only when an
 application connects an interrupt, usually at start. To keep the risk low,
 connect all Zephyr SPIs when the application starts.
+
+### 7.4 Interrupts between Linux and Zephyr
+
+A software generated interrupt (SGI) lets one core interrupt the other core.
+A core writes the SGI number and the target core to `GICD_SGIR`. This register
+is common to both cores, but one write is one complete request. Thus Zephyr
+can write it without a risk for Linux.
+
+`pluto_cpu1_sgi_to_linux()` (`pluto_cpu1.h`) sends an SGI to CPU0. Linux uses
+SGI 0 to 7 for its own cores, so Zephyr must use only SGI 8 to 15. To receive
+an SGI from Linux, use `IRQ_CONNECT()` and `irq_enable()`.
+
+The AMP pipe uses SGI 15 in each direction. One number is sufficient, because
+each core has its own copy of the SGI state. An SGI needs no PL design. That
+is why the pipe does not use the PL interrupt controller: it must operate with
+each bitstream.
 
 ## 8. Console
 
@@ -569,7 +604,29 @@ The manual commands on the Pluto:
 The Pluto root file system is in RAM. A file in `/lib/firmware` is lost at
 reboot. For a permanent installation, put the ELF into a package.
 
-### 10.4 Expected output
+### 10.4 Exchange data with Linux
+
+The AMP pipe connects an application to Linux. Linux must have the `amp-pipe`
+module from `meta-pluto-platform`.
+
+| Function     | Zephyr                                                        | Linux                           |
+| ------------ | ------------------------------------------------------------- | ------------------------------- |
+| Data channel | `CONFIG_AMP_PIPE=y`, `amp_pipe_read()`, `amp_pipe_write()`    | `/dev/amp_pipe0`                |
+| Network      | `CONFIG_ETH_AMPPIPE=y`, address `192.168.3.2/24` (`prj.conf`) | Interface `amp0`, `192.168.3.1` |
+
+For an example of the two functions, see `applications/pluto_test_eth`. For a
+TCP RPC server that other PCs can reach, see `applications/pluto_net`.
+
+The network stack needs random numbers, but the board has no entropy driver.
+The applications set `CONFIG_TEST_RANDOM_GENERATOR=y`. Its values are not
+random for security.
+
+The Zephyr driver and the Linux module share the header `amp_pipe_shm.h`. The
+master is in `drivers/amp_pipe`. The Yocto layer has a copy. After a change of
+the master, copy it to the layer and run `scripts/check-amp-pipe-abi.sh` in
+`pluto-yocto-wks`.
+
+### 10.5 Expected output
 
 ```
 remoteproc remoteproc0: powering up remoteproc-cpu1
@@ -603,6 +660,78 @@ tree, and `pluto_hello`. Each test shows that one board change operates.
 | Trace console                    | `trace0` shows the banner and the log lines                       | 8.3, chapter 9          |
 | Data abort (temporary test code) | Zephyr fault dump on the console. Linux continues                 | 6.5                     |
 
+Tests of the AMP pipe on 2026-12-23 with a Pluto Rev.B and a DFU RAM boot:
+
+| Test                                  | Result                     | Shows    |
+| ------------------------------------- | -------------------------- | -------- |
+| Data channel, 8192-byte writes        | 360 MB/s in each direction | 6.6, 6.7 |
+| Round trip of 1 byte                  | 14.5 us mean               | 7.4      |
+| CPU1 stop and start during traffic    | 20 of 20 correct           | 7.4      |
+| Ping from Linux, 1472 bytes           | 0.16 ms mean               | 10.4     |
+| TCP echo                              | 9.7 MB/s in each direction | 10.4     |
+| TCP from Linux to Zephyr              | 28.4 MB/s                  | 10.4     |
+| RPC from the host PC, 1000-byte reply | 0.37 ms median             | 10.4     |
+
+### 11.1 Benchmarks
+
+Benchmarks on 2026-12-23 with a Pluto Rev.B. The host PC connects through USB
+2.0. The network and echo tests ran for 2 s to 8 s. 1 MB is 1,000,000 bytes.
+
+**`memcpy()` on CPU1.** The columns give the values without and with
+`CONFIG_FASTMEMCPY`. "Offset 1" is a source address that is not word aligned.
+
+| Block size | C library | Fast, aligned | Fast, offset 1 |
+| ---------- | --------- | ------------- | -------------- |
+| 16 bytes   | 172 MB/s  | 344 MB/s      | 267 MB/s       |
+| 64 bytes   | 217 MB/s  | 1255 MB/s     | 742 MB/s       |
+| 1472 bytes | 241 MB/s  | 2199 MB/s     | 1099 MB/s      |
+| 8 KB       | 242 MB/s  | 2331 MB/s     | 1143 MB/s      |
+| 64 KB      | 193 MB/s  | 1560 MB/s     | 1149 MB/s      |
+| 512 KB     | 185 MB/s  | 449 MB/s      | 449 MB/s       |
+
+A 512 KB copy does not fit in the caches. The DDR memory then limits the speed.
+
+**Links on the Pluto.** The first three rows use the data channel.
+The tests in one direction moved 315 MB. They ran for only 0.3 s to 2 s.
+
+| Test                                   | C library `memcpy()` | `CONFIG_FASTMEMCPY=y` |
+| -------------------------------------- | -------------------- | --------------------- |
+| Echo, 8 KB writes, each direction      | 105 MB/s             | 361 to 373 MB/s       |
+| Zephyr to Linux, 8 KB and 64 KB writes | 168 and 178 MB/s     | 493 and 451 MB/s      |
+| Linux to Zephyr, 64 KB writes          | 197 MB/s             | 1184 MB/s             |
+| TCP, Linux to Zephyr                   | 24.8 MB/s            | 28.4 MB/s             |
+| TCP echo, each direction               | 10.1 to 10.3 MB/s    | 9.4 to 9.9 MB/s       |
+
+The TCP echo is approximately 5% slower with the fast `memcpy()`. The cause is
+not known.
+
+**Paths from the Pluto to the host PC.** The values are with
+`CONFIG_FASTMEMCPY=y`. CPU0 is 100% busy in each row, except TCP from Linux,
+where the test has no CPU value.
+
+| Path                                        | Speed at the PC | CPU1 busy |
+| ------------------------------------------- | --------------- | --------- |
+| UDP from Zephyr, Linux routes the packets   | 38.9 MB/s       | 67%       |
+| Data channel, then UDP from a Linux program | 25.8 MB/s       | 6%        |
+| Data channel, then TCP from a Linux program | 24.1 MB/s       | 6%        |
+| UDP from a Linux program, without Zephyr    | 28.9 MB/s       | -         |
+| TCP from a Linux program, without Zephyr    | 28.2 MB/s       | -         |
+
+Conclusions for a data stream:
+
+- The path from CPU0 to the PC is the limit, not the AMP pipe. 38.9 MB/s is
+  9.7 million samples per second with 4 bytes per sample.
+- UDP from Zephyr is the fastest path to the PC. It uses most of CPU1 at the
+  maximum speed. The load at lower speeds was not part of the test.
+- The data channel uses little CPU1 time. Use it to record on the Pluto, or
+  when CPU1 must process data.
+- Do not send UDP at the maximum speed to a program on the Pluto. The program
+  received only 0.7 MB/s to 1.6 MB/s, because CPU0 was busy with the packets.
+
+The UDP tests compared the send and receive speeds. They did not count lost
+packets. For the UDP path from Zephyr, the Pluto used a temporary `MASQUERADE`
+rule and `ip_forward=1`. The platform does not set these for outgoing traffic.
+
 ## 12. Troubleshooting
 
 When CPU1 runs but gives no output, the cause is almost always an early
@@ -623,24 +752,27 @@ Compare `pc` with the symbols in `zephyr.elf` (`arm-zephyr-eabi-addr2line`).
 The processor mode is in the low 5 bits of `cpsr`: `0x17` is abort mode,
 `0x1f` is system mode (normal thread code).
 
-| Symptom                                               | Cause                                                               | Action                                                                          |
-| ----------------------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `echo start` fails with `Direct firmware load failed` | The ELF is not in `/lib/firmware`, or the name is not correct       | Copy the ELF. Write the correct name to `firmware`                              |
-| `remoteproc0` does not exist                          | Linux does not use the AMP device tree, or the module is not loaded | Boot with the AMP device tree. Load `zynq_remoteproc`                           |
-| CPU1 in abort mode at VBAR + `0x0c`                   | The vector table is not executable (6.5)                            | Make sure that VBAR points to `pluto_cpu1_vectors`                              |
-| CPU1 in a `LDREX`/`STREX` loop                        | ACTLR.SMP is 0 (6.6)                                                | Make sure that the board `relocate_vector_table()` is in the ELF                |
-| Linux interrupts stop after `start`                   | The upstream GIC driver ran (6.1)                                   | Make sure that `arm_gic_init` is not in the ELF                                 |
-| Zephyr time is not correct                            | The global timer prescaler changed (3.1)                            | Read `0xF8F00208`. Set `CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC` from it             |
-| The old program runs after a deploy                   | Old program data in the L2 cache (4.3). Not seen in the tests       | Add an L2 flush of the carve-out to `zynq_rproc_prepare()` in `zynq_remoteproc` |
-| Zephyr stopped, but `state` shows `running`           | Zephyr cannot tell Linux about a fatal error (chapter 13)           | Write `stop`, then `start`                                                      |
+| Symptom                                               | Cause                                                                     | Action                                                                          |
+| ----------------------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `echo start` fails with `Direct firmware load failed` | The ELF is not in `/lib/firmware`, or the name is not correct             | Copy the ELF. Write the correct name to `firmware`                              |
+| `remoteproc0` does not exist                          | Linux does not use the AMP device tree, or the module is not loaded       | Boot with the AMP device tree. Load `zynq_remoteproc`                           |
+| CPU1 in abort mode at VBAR + `0x0c`                   | The vector table is not executable (6.5)                                  | Make sure that VBAR points to `pluto_cpu1_vectors`                              |
+| CPU1 in a `LDREX`/`STREX` loop                        | ACTLR.SMP is 0 (6.6)                                                      | Make sure that the board `relocate_vector_table()` is in the ELF                |
+| Linux interrupts stop after `start`                   | The upstream GIC driver ran (6.1)                                         | Make sure that `arm_gic_init` is not in the ELF                                 |
+| Zephyr time is not correct                            | The global timer prescaler changed (3.1)                                  | Read `0xF8F00208`. Set `CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC` from it             |
+| The old program runs after a deploy                   | Old program data in the L2 cache (4.3). Not seen in the tests             | Add an L2 flush of the carve-out to `zynq_rproc_prepare()` in `zynq_remoteproc` |
+| `amp0` has no carrier                                 | The program has no network driver, or the link is down                    | Read `/sys/bus/platform/devices/amp-pipe/link`. Set `CONFIG_ETH_AMPPIPE=y`      |
+| The link stays `down` while CPU1 runs                 | The module loaded after the CPU1 start, or the ABI versions are different | Restart CPU1. Read `dmesg`. Compare the two copies of `amp_pipe_shm.h`          |
+| Zephyr stopped, but `state` shows `running`           | Zephyr cannot tell Linux about a fatal error (chapter 13)                 | Write `stop`, then `start`                                                      |
 
 ## 13. Limitations and future work
 
 ### 13.1 Limitations
 
-- **No interrupt between the systems.** Linux cannot signal Zephyr, and
-  Zephyr cannot signal Linux. Linux therefore does not know when Zephyr
-  stops after a fatal error, and `state` stays `running`.
+- **No crash notification.** Zephyr does not tell Linux about a fatal error.
+  Linux therefore does not know when Zephyr stops, and `state` stays
+  `running`.
+- **No entropy driver.** See 10.4.
 - **No console input.** Linux owns the UART receive path.
 - **Shared console.** The output of the two systems can mix, and Linux can
   lose a character during a large burst (8.2).
@@ -660,21 +792,16 @@ supports SPIs per interrupt (7.2). The next step is a Zephyr driver for the
 PL controller, with its primary interrupt handler, and a device tree node
 that connects it to one `IRQ_F2P` line.
 
-**FIFO data pipe for Zephyr networking.** A FIFO in shared memory will carry
-data between Linux and a Zephyr application, mainly to connect Linux to the
-Zephyr network stack. The `amp_pipe` area (4.2) is reserved for the FIFO.
-Because ACTLR.SMP is set, the CPU1 L1 cache is coherent with CPU0, which
-simplifies the shared memory access. Each direction needs a doorbell
-interrupt: an SGI or a line of the PL interrupt controller. Each side also
-needs a driver: a Zephyr network interface and a Linux network or character
-driver.
+**RPMsg.** The AMP pipe does the data transfer, so RPMsg is not necessary now.
+RPMsg needs the OpenAMP module, vrings, and buffers in the free area of the
+carve-out.
 
-**IPI and RPMsg.** An SGI from CPU0 to CPU1 needs a Linux kernel change
-(overview §8.2). RPMsg also needs the OpenAMP module, vrings, and buffers in
-the free area of the carve-out.
+**Crash notification.** The AMP pipe control page has a state word for Zephyr.
+The fatal error handler can write it and ring the doorbell (7.4). Linux then
+knows that Zephyr stopped.
 
-**Crash notification.** A status word in shared memory or a doorbell
-interrupt can tell Linux that Zephyr stopped.
+**Sample stream.** The data rings hold 128 KB. A stream of radio samples at a
+high rate needs a larger ring and a counter for lost data.
 
 ## 14. Maintenance
 
@@ -717,6 +844,7 @@ These Linux changes affect the board:
 
 - A new carve-out address or size: change `sram0`, `amp_pipe`, and
   `ram_console` in `pluto_cpu1.dts`.
+- A new version of `amp_pipe_shm.h`: change the two copies (10.4).
 - A new global timer prescaler or CPU clock: change
   `CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC` (3.1).
 - A new console UART: change the `uart1` override in `pluto_cpu1.dts`.
@@ -725,35 +853,39 @@ These Linux changes affect the board:
 
 ### 15.1 Board files
 
-| File                                                | Content                                                               |
-| --------------------------------------------------- | --------------------------------------------------------------------- |
-| `board.yml`                                         | Board name, vendor, SoC                                               |
-| `Kconfig.pluto_cpu1`                                | Board symbol. Selects `SOC_XILINX_XC7Z010`                            |
-| `Kconfig`                                           | Custom interrupt controller, `GIC`, `SERIAL_HAS_DRIVER`, trace option |
-| `Kconfig.defconfig`                                 | Minimal log mode with the trace console                               |
-| `pluto_cpu1_defconfig`                              | Timer, clock rate, reset hook off, UART console                       |
-| `pluto_cpu1.dts`                                    | Memory, chosen nodes, disabled Linux hardware, TX-only UART           |
-| `pluto_cpu1.yaml`                                   | Twister data                                                          |
-| `CMakeLists.txt`                                    | Board library sources and the resource table section                  |
-| `early_init.c`                                      | Cache invalidation, ACTLR.SMP, VBAR                                   |
-| `vectors.S`                                         | Vector table in the text region                                       |
-| `gic_amp.c`                                         | Interrupt controller layer                                            |
-| `uart_tx_shared.c`                                  | Transmit-only UART driver                                             |
-| `rsc_table.c`, `rsc_table.h`, `rsc_table.ld`        | Resource table                                                        |
-| `board.mk`                                          | `make deploy`, `make reset`                                           |
-| `common/dts/bindings/serial/adi,pluto-uart-tx.yaml` | Binding of the transmit-only UART                                     |
+| File                                                  | Content                                                               |
+| ----------------------------------------------------- | --------------------------------------------------------------------- |
+| `board.yml`                                           | Board name, vendor, SoC                                               |
+| `Kconfig.pluto_cpu1`                                  | Board symbol. Selects `SOC_XILINX_XC7Z010`                            |
+| `Kconfig`                                             | Custom interrupt controller, `GIC`, `SERIAL_HAS_DRIVER`, trace option |
+| `Kconfig.defconfig`                                   | Minimal log mode with the trace console                               |
+| `pluto_cpu1_defconfig`                                | Timer, clock rate, reset hook off, UART console                       |
+| `pluto_cpu1.dts`                                      | Memory, chosen nodes, disabled Linux hardware, TX-only UART           |
+| `pluto_cpu1.yaml`                                     | Twister data                                                          |
+| `CMakeLists.txt`                                      | Board library sources and the resource table section                  |
+| `early_init.c`                                        | Cache invalidation, ACTLR.SMP, branch prediction, VBAR                |
+| `vectors.S`                                           | Vector table in the text region                                       |
+| `gic_amp.c`                                           | Interrupt controller layer, SGI to Linux                              |
+| `pluto_cpu1.h`                                        | Prototype of `pluto_cpu1_sgi_to_linux()`                              |
+| `uart_tx_shared.c`                                    | Transmit-only UART driver                                             |
+| `rsc_table.c`, `rsc_table.h`, `rsc_table.ld`          | Resource table                                                        |
+| `board.mk`                                            | `make deploy`, `make reset`                                           |
+| `common/dts/bindings/serial/adi,pluto-uart-tx.yaml`   | Binding of the transmit-only UART                                     |
+| `common/dts/bindings/misc/cweave72,amp-pipe.yaml`     | Binding of the AMP pipe                                               |
+| `common/dts/bindings/misc/cweave72,amp-pipe-eth.yaml` | Binding of the AMP pipe network interface                             |
 
 ### 15.2 Kconfig settings
 
-| Setting                                  | Value       | Reason                              |
-| ---------------------------------------- | ----------- | ----------------------------------- |
-| `CONFIG_ARM_ARCH_TIMER`                  | `y`         | Global timer as system timer (3.1)  |
-| `CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC`     | `166666665` | Linux timer prescaler (3.1)         |
-| `CONFIG_SOC_RESET_HOOK`                  | `n`         | Hook writes VBAR and the SLCR (6.3) |
-| `CONFIG_ARM_CUSTOM_INTERRUPT_CONTROLLER` | selected    | Board interrupt layer (6.1)         |
-| `CONFIG_GIC`                             | selected    | Arch timer dependency (6.1)         |
-| `CONFIG_UART_CONSOLE`                    | `y`         | Shared console (8.1)                |
-| `CONFIG_PLUTO_CPU1_TRACE_CONSOLE`        | `n`         | Trace console option (8.3)          |
+| Setting                                  | Value       | Reason                                                                          |
+| ---------------------------------------- | ----------- | ------------------------------------------------------------------------------- |
+| `CONFIG_ARM_ARCH_TIMER`                  | `y`         | Global timer as system timer (3.1)                                              |
+| `CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC`     | `166666665` | Linux timer prescaler (3.1)                                                     |
+| `CONFIG_SOC_RESET_HOOK`                  | `n`         | Hook writes VBAR and the SLCR (6.3)                                             |
+| `CONFIG_ARM_CUSTOM_INTERRUPT_CONTROLLER` | selected    | Board interrupt layer (6.1)                                                     |
+| `CONFIG_GIC`                             | selected    | Arch timer dependency (6.1)                                                     |
+| `CONFIG_FASTMEMCPY`                      | `y`         | `modules/FastMemcpy`. The `memcpy()` of the C library copies one byte at a time |
+| `CONFIG_UART_CONSOLE`                    | `y`         | Shared console (8.1)                                                            |
+| `CONFIG_PLUTO_CPU1_TRACE_CONSOLE`        | `n`         | Trace console option (8.3)                                                      |
 
 ### 15.3 Registers
 
@@ -762,7 +894,9 @@ These Linux changes affect the board:
 | Global timer control | `0xF8F00208` | Read by the timer driver. Prescaler set by Linux |
 | GIC CPU interface    | `0xF8F00100` | Banked. Written by `gic_amp.c`                   |
 | GIC distributor      | `0xF8F01000` | Banked fields and per-SPI fields only            |
+| GIC `GICD_SGIR`      | `0xF8F01F00` | SGI to Linux on CPU0 (7.4)                       |
 | UART1 status (`SR`)  | `0xE000102C` | Bit 4 TX FIFO full                               |
 | UART1 FIFO           | `0xE0001030` | Transmit character                               |
 | ACTLR                | CP15 c1      | Bit 6 SMP set, bit 0 FW clear                    |
+| SCTLR                | CP15 c1      | Bit 11 Z set, bit 13 V clear                     |
 | VBAR                 | CP15 c12     | Address of `pluto_cpu1_vectors`                  |
