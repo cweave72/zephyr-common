@@ -59,6 +59,12 @@
 		doorbell-sgi = <15>;
 	};
 
+	/* Network interface to the Linux interface amp0. */
+	amp_eth: amp-ethernet {
+		compatible = "cweave72,amp-pipe-eth";
+		local-mac-address = [02 50 4c 00 00 04];
+	};
+
 	/* RAM console. The resource table points the remoteproc trace here. */
 	ram_console: memory@1ff00000 {
 		compatible = "zephyr,memory-region";

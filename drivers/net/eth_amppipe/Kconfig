@@ -1,0 +1,38 @@
+config ETH_AMPPIPE
+	bool "Ethernet driver for the shared memory pipe to Linux"
+	default n
+	depends on NET_L2_ETHERNET
+	depends on DT_HAS_CWEAVE72_AMP_PIPE_ETH_ENABLED
+	depends on DT_HAS_CWEAVE72_AMP_PIPE_ENABLED
+	select AMP_PIPE
+	help
+	  Network interface between Zephyr on CPU1 and Linux on CPU0. The
+	  Linux interface is amp0.
+
+if ETH_AMPPIPE
+
+config ETH_AMPPIPE_INIT_PRIORITY
+	int "Init priority"
+	default 80
+	help
+	  The value must be higher than AMP_PIPE_INIT_PRIORITY.
+
+config ETH_AMPPIPE_RX_STACK_SIZE
+	int "Stack size of the receive thread"
+	default 2048
+
+config ETH_AMPPIPE_RX_PRIORITY
+	int "Preemptible priority of the receive thread"
+	default 2
+
+config ETH_AMPPIPE_TX_TIMEOUT_MS
+	int "Maximum wait for ring space (ms)"
+	default 100
+	help
+	  The driver drops a frame if Linux gives no space in this time.
+
+module = ETH_AMPPIPE
+module-str = "eth-amppipe"
+source "subsys/logging/Kconfig.template.log_config"
+
+endif # ETH_AMPPIPE

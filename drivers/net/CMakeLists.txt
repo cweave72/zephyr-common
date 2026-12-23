@@ -1,1 +1,2 @@
 add_subdirectory_ifdef(CONFIG_ETH_SERIAL eth_serial)
+add_subdirectory_ifdef(CONFIG_ETH_AMPPIPE eth_amppipe)

@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Network interface that uses the network rings of the AMP pipe
+  (cweave72,amp-pipe). The other end is the Linux interface amp0.
+
+compatible: "cweave72,amp-pipe-eth"
+
+include: ethernet-controller.yaml
+
+properties:
+  local-mac-address:
+    required: true

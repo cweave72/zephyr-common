@@ -1,1 +1,2 @@
 rsource "eth_serial/Kconfig"
+rsource "eth_amppipe/Kconfig"
