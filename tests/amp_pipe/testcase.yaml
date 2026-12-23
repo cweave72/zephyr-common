@@ -1,0 +1,5 @@
+tests:
+  amp_pipe_tests.ring:
+    platform_allow:
+      - qemu_cortex_a9
+    tags: amp_pipe

@@ -1,1 +1,2 @@
 add_subdirectory(net)
+add_subdirectory_ifdef(CONFIG_AMP_PIPE amp_pipe)

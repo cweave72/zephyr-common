@@ -1,3 +1,4 @@
 menu "Extra Drivers"
 rsource "net/Kconfig"
+rsource "amp_pipe/Kconfig"
 endmenu

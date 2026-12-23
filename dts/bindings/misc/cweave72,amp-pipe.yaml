@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Shared memory between Zephyr and Linux on the two CPUs of one chip. The
+  layout is in drivers/amp_pipe/amp_pipe_shm.h. The Linux device tree must
+  have the same address and the same doorbell-sgi.
+
+compatible: "cweave72,amp-pipe"
+
+include: base.yaml
+
+properties:
+  reg:
+    required: true
+
+  doorbell-sgi:
+    type: int
+    required: true
+    description: |
+      Software generated interrupt that each CPU uses to signal the other
+      CPU. Linux uses 0 to 7. Use 8 to 15.

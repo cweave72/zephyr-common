@@ -49,11 +49,14 @@
 		reg = <0x1f000000 DT_SIZE_M(14)>;
 	};
 
-	/* Reserved for the Linux-Zephyr FIFO data pipe. Not used yet. */
-	amp_pipe: memory@1fe00000 {
-		compatible = "zephyr,memory-region";
+	/*
+	 * Shared memory rings between Linux and Zephyr. The Linux device tree
+	 * has the same address and SGI. Do not put linker sections here.
+	 */
+	amp_pipe: amp-pipe@1fe00000 {
+		compatible = "cweave72,amp-pipe";
 		reg = <0x1fe00000 DT_SIZE_M(1)>;
-		zephyr,memory-region = "AMP_PIPE";
+		doorbell-sgi = <15>;
 	};
 
 	/* RAM console. The resource table points the remoteproc trace here. */

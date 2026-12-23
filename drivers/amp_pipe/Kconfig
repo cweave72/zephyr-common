@@ -1,0 +1,19 @@
+config AMP_PIPE
+	bool "Shared memory pipe to Linux on CPU0"
+	depends on BOARD_PLUTO_CPU1
+	depends on DT_HAS_CWEAVE72_AMP_PIPE_ENABLED
+	help
+	  Data channel between a Zephyr application on CPU1 and a Linux
+	  program that uses /dev/amp_pipe0. Linux needs the amp_pipe module.
+
+if AMP_PIPE
+
+config AMP_PIPE_INIT_PRIORITY
+	int "Init priority"
+	default 45
+
+module = AMP_PIPE
+module-str = "amp-pipe"
+source "subsys/logging/Kconfig.template.log_config"
+
+endif # AMP_PIPE

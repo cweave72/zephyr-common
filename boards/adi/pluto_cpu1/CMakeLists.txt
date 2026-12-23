@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
+# pluto_cpu1.h
+zephyr_include_directories(.)
+
 zephyr_library()
 zephyr_library_sources(
   early_init.c

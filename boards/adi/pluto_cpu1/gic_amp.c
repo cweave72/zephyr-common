@@ -15,6 +15,8 @@
  * - For a shared interrupt (SPI, ID 32 and higher), write only the fields of
  *   that interrupt. Do this only when Zephyr connects or enables it.
  * - Never write GICD_CTLR. Linux enables the distributor.
+ * - Write GICD_SGIR only to signal Linux (pluto_cpu1_sgi_to_linux()). One
+ *   write is one complete request, so it cannot disturb a Linux request.
  *
  * Linux and Zephyr must not use the same SPI. Each SPI is in the Linux device
  * tree or in the Zephyr device tree, not in both.
@@ -28,6 +30,7 @@
 #include <zephyr/sys/barrier.h>
 #include <zephyr/dt-bindings/interrupt-controller/arm-gic.h>
 #include <cmsis_core.h>
+#include "pluto_cpu1.h"
 
 /* The GIC node is disabled. Only the addresses come from it. */
 #define GIC_NODE	DT_NODELABEL(gic)
@@ -40,6 +43,7 @@
 #define GICD_IPRIORITYR(irq)	(GICD_BASE + 0x400 + (irq))
 #define GICD_ITARGETSR(irq)	(GICD_BASE + 0x800 + (irq))
 #define GICD_ICFGR(n)		(GICD_BASE + 0xc00 + 4 * (n))
+#define GICD_SGIR		(GICD_BASE + 0xf00)
 
 #define GICC_CTLR	(GICC_BASE + 0x00)
 #define GICC_PMR	(GICC_BASE + 0x04)
@@ -50,6 +54,7 @@
 #define GIC_SGI_PPI_PRIO	0xa0
 #define GIC_PMR_ALL		0xf0
 #define GICD_ICFGR_EDGE		0x2
+#define GICD_SGIR_CPU0		BIT(16)
 
 /* CPU interface number of this CPU (MPIDR Aff0). */
 static inline uint8_t cpu_target_mask(void)
@@ -138,4 +143,13 @@ void z_soc_irq_eoi(unsigned int irq)
 {
 	barrier_dsync_fence_full();
 	sys_write32(irq, GICC_EOIR);
+}
+
+void pluto_cpu1_sgi_to_linux(unsigned int sgi)
+{
+	__ASSERT(sgi >= 8 && sgi < 16, "SGI %u is not for Zephyr", sgi);
+
+	/* Linux must see the data in memory before the interrupt. */
+	barrier_dsync_fence_full();
+	sys_write32(GICD_SGIR_CPU0 | sgi, GICD_SGIR);
 }
