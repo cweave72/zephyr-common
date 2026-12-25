@@ -1,0 +1,348 @@
+/*******************************************************************************
+ *  @file: ad9361_periph.c
+ *  
+ *  @brief: Peripheral driver for WbAD9361 FPGA module.
+*******************************************************************************/
+#include <errno.h>
+#include <string.h>
+#include <zephyr/kernel.h>
+#include <zephyr/sys/util.h>
+#include <zephyr/logging/log.h>
+#include "fpga_reg.h"
+#include "SwTimer.h"
+#include "ad9361_periph.h"
+
+LOG_MODULE_REGISTER(ad9361, CONFIG_AD9361_PERIPH_LOG_LEVEL);
+
+/* Register map (byte offsets).
+SPI_CTRL (0x00): SPI command.
+  A write starts one transaction.
+  A write during a busy transaction sets Err_o and has no effect.
+  A read returns all 32 bits of the last accepted command.
+  [31:24] Reserved.
+  [23]    W_NR    1 = chip register write. 0 = chip register read.
+  [22:18] Reserved.
+  [17:8]  ADDR    Chip register address.
+  [7:0]   WRDATA  Chip register write data.
+
+SPI_STATUS (0x04): SPI status.
+  A write sets Err_o.
+  [31:9]  Reserved.
+  [8]     BUSY    1 = transaction in progress.
+  [7:0]   RDDATA  Data from the last read. Read when BUSY = 0.
+
+SPI_CLKDIV (0x08): SPI clock divider.
+  Change this register only when BUSY = 0.
+  [31:8]  Reserved.
+  [7:0]   DIV     Spi_Clk period = 2 * (DIV + 1) SysClk cycles.
+
+CONTROL (0x0C): Reset control.
+  [31:2]  Reserved.
+  [1]     MMCM_RST  1 = hold the MMCM and RF domain in reset.
+  [0]     CHIP_RUN  0 = drive Rfic_Reset_n low. 1 = drive Rfic_Reset_n high.
+
+STATUS (0x10): Interface status.
+  RX_OVF and TX_UNF stay set until software clears them or the RF domain
+  resets. A clear operation crosses to RfClk and requires a running DataClk.
+  [31:3]  Reserved.
+  [2]     TX_UNF  W1C. 1 = TX FIFO was empty after the first TX sample.
+  [1]     RX_OVF  W1C. 1 = RX FIFO was full and the module dropped a sample.
+  [0]     LOCKED  RO.  1 = MMCM is locked. */
+#define PERIPH_SPI_CTRL         0x0
+#define PERIPH_SPI_STATUS       0x4
+#define PERIPH_SPI_CLKDIV       0x8
+#define PERIPH_CONTROL          0xc
+#define PERIPH_STATUS           0x10
+
+/* Bit masks for SPI_CTRL reg */
+#define PERIPH_SPI_CTRL_W_NR   ((uint32_t)(0x1 << 23))
+#define PERIPH_SPI_CTRL_ADDR_MAX   0x3ff
+#define PERIPH_SPI_CTRL_READ_PACK(addr)\
+    (((uint32_t)(addr) & PERIPH_SPI_CTRL_ADDR_MAX) << 8)
+#define PERIPH_SPI_CTRL_WRITE_PACK(addr, data)\
+    (PERIPH_SPI_CTRL_W_NR | PERIPH_SPI_CTRL_READ_PACK(addr) |\
+    ((uint32_t)(data) & 0xff))
+
+/* Bit masks for SPI_STATUS reg */
+#define PERIPH_SPI_STATUS_BUSY   ((uint32_t)(0x1 << 8))
+
+/* Bit masks for CONTROL reg */
+#define PERIPH_CONTROL_MMCM_RESET   ((uint32_t)(0x1 << 1))
+#define PERIPH_CONTROL_CHIP_RUN     ((uint32_t)(0x1))
+
+/* Bit masks for STATUS reg */
+#define PERIPH_STATUS_TXUNF         ((uint32_t)(0x1) << 2)
+#define PERIPH_STATUS_RXOVF         ((uint32_t)(0x1) << 1)
+#define PERIPH_STATUS_MMCM_LOCKED   ((uint32_t)(0x1))
+
+/* Time limit of one SPI transaction. The maximum is approximately 128 us
+   (DIV = 255, 100 MHz SysClk). */
+#define SPI_TIMEOUT_US              200
+
+/* Macros for register access. */
+#define PERIPH_POKE(offset, val)\
+    fpga_reg_write32(fpga_reg, (offset), (val))
+
+#define PERIPH_PEEK(offset, pval)\
+    fpga_reg_read32(fpga_reg, (offset), (pval))
+
+static fpga_reg_t *fpga_reg = NULL;
+
+static K_MUTEX_DEFINE(mut);
+#define lock()      k_mutex_lock(&mut, K_FOREVER)
+#define unlock()    k_mutex_unlock(&mut)
+
+/******************************************************************************
+    wait_spi_idle
+*//**
+    @brief Waits until no SPI transaction is in progress. Call with the lock
+    held.
+    @param[out] status  Last value of SPI_STATUS.
+    @return 0 on success. -ETIMEDOUT if BUSY stays 1.
+******************************************************************************/
+static int
+wait_spi_idle(uint32_t *status)
+{
+    SwTimer timer;
+    bool expired;
+    int ret;
+
+    SwTimer_setUs(&timer, SPI_TIMEOUT_US);
+    do
+    {
+        /* Test the timer before the read. Another thread can run for longer
+           than the time limit. The last read then still finds BUSY = 0. */
+        expired = SwTimer_test(&timer);
+
+        if ((ret = PERIPH_PEEK(PERIPH_SPI_STATUS, status)) < 0)
+        {
+            return ret;
+        }
+
+        if (!(*status & PERIPH_SPI_STATUS_BUSY))
+        {
+            return 0;
+        }
+    } while (!expired);
+
+    return -ETIMEDOUT;
+}
+
+/******************************************************************************
+    write_spi_reg
+*//**
+    @brief Writes SPI_CTRL or SPI_CLKDIV when BUSY = 0. Call with the lock
+    held. A write to SPI_CTRL when BUSY = 1 causes a bus error. The SPI can be
+    busy here after a timeout of the last transaction.
+    @param[in] offset  Register offset.
+    @param[in] val  Value to write.
+    @return 0 on success. -EBUSY if BUSY stays 1. There is then no write.
+******************************************************************************/
+static int
+write_spi_reg(uint32_t offset, uint32_t val)
+{
+    uint32_t status;
+    int ret;
+
+    if ((ret = wait_spi_idle(&status)) < 0)
+    {
+        return (ret == -ETIMEDOUT) ? -EBUSY : ret;
+    }
+
+    return PERIPH_POKE(offset, val);
+}
+
+/******************************************************************************
+    set_control
+*//**
+    @brief Sets or clears bits of the CONTROL register. The other bits do not
+    change.
+    @param[in] mask  Bits to change.
+    @param[in] state  true: set the bits. false: clear the bits.
+    @return 0 on success, negative errno on error.
+******************************************************************************/
+static int
+set_control(uint32_t mask, bool state)
+{
+    uint32_t val;
+    int ret;
+
+    lock();
+    if ((ret = PERIPH_PEEK(PERIPH_CONTROL, &val)) == 0)
+    {
+        val = state ? (val | mask) : (val & ~mask);
+        ret = PERIPH_POKE(PERIPH_CONTROL, val);
+    }
+    unlock();
+
+    if (ret < 0)
+    {
+        LOG_ERR("CONTROL access failed: %d", ret);
+    }
+    return ret;
+}
+
+/******************************************************************************
+    [docimport ad9361_periph_setClkDiv]
+*//**
+    @brief Sets the SPI clock divider.
+    @param[in] divider  Clock divider. Spi clk period = 2*(divider+1) system
+    clock cycles. Try divider=8 for 18 system ticks per Spi clock period.
+    @return 0 on success. -EBUSY if the last SPI transaction does not complete.
+******************************************************************************/
+int
+ad9361_periph_setClkDiv(uint8_t divider)
+{
+    int ret;
+
+    lock();
+    ret = write_spi_reg(PERIPH_SPI_CLKDIV, (uint32_t)divider);
+    unlock();
+
+    if (ret < 0)
+    {
+        LOG_ERR("setClkDiv failed: %d", ret);
+    }
+    return ret;
+}
+
+/******************************************************************************
+    [docimport ad9361_periph_regWrite]
+*//**
+    @brief Performs an RFIC register write.
+    @param[in] addr  RFIC addr (0 to 0x3ff).
+    @param[in] data  Data to write.
+    @return 0 on success. -EINVAL if addr is out of range. -EBUSY if the
+    last SPI transaction does not complete. -ETIMEDOUT if this SPI transaction
+    does not complete.
+******************************************************************************/
+int
+ad9361_periph_regWrite(uint16_t addr, uint8_t data)
+{
+    uint32_t reg = PERIPH_SPI_CTRL_WRITE_PACK(addr, data);
+    uint32_t status;
+    int ret;
+
+    if (addr > PERIPH_SPI_CTRL_ADDR_MAX)
+    {
+        LOG_ERR("regWrite: addr=0x%04x is out of range.", addr);
+        return -EINVAL;
+    }
+
+    lock();
+    if ((ret = write_spi_reg(PERIPH_SPI_CTRL, reg)) < 0)
+    {
+        LOG_ERR("regWrite failed: SPI_CTRL write=%d", ret);
+        goto exit;
+    }
+
+    /* Wait until transaction complete. */
+    if ((ret = wait_spi_idle(&status)) < 0)
+    {
+        LOG_ERR("regWrite failed: ret=%d; addr=0x%04x; data=0x%02x",
+            ret, addr, data);
+    }
+
+exit:
+    unlock();
+    return ret;
+}
+
+/******************************************************************************
+    [docimport ad9361_periph_regRead]
+*//**
+    @brief Performs an RFIC register read.
+    @param[in] addr  RFIC addr (0 to 0x3ff).
+    @param[out] data  Returned read data. Does not change on error.
+    @return 0 on success. -EINVAL if addr is out of range. -EBUSY if the
+    last SPI transaction does not complete. -ETIMEDOUT if this SPI transaction
+    does not complete.
+******************************************************************************/
+int
+ad9361_periph_regRead(uint16_t addr, uint8_t *data)
+{
+    uint32_t reg = PERIPH_SPI_CTRL_READ_PACK(addr);
+    uint32_t status;
+    int ret;
+
+    if (addr > PERIPH_SPI_CTRL_ADDR_MAX)
+    {
+        LOG_ERR("regRead: addr=0x%04x is out of range.", addr);
+        return -EINVAL;
+    }
+
+    lock();
+    /* Start the SPI read cycle. */
+    if ((ret = write_spi_reg(PERIPH_SPI_CTRL, reg)) < 0)
+    {
+        LOG_ERR("regRead failed: SPI_CTRL write=%d", ret);
+        goto exit;
+    }
+
+    /* Wait until transaction complete. */
+    if ((ret = wait_spi_idle(&status)) < 0)
+    {
+        LOG_ERR("regRead failed: ret=%d; addr=0x%04x", ret, addr);
+        goto exit;
+    }
+
+    /* Return lower byte as the data read. */
+    *data = (uint8_t)(status & 0xff);
+
+exit:
+    unlock();
+    return ret;
+}
+
+/******************************************************************************
+    [docimport ad9361_periph_setChipRun]
+*//**
+    @brief Controls the reset pin of the RFIC. The FPGA reset holds the RFIC in
+    reset. Set run to true before the first RFIC register access.
+    @param[in] run  true: release the RFIC from reset. false: hold the RFIC in
+    reset.
+    @return 0 on success, negative errno on error.
+******************************************************************************/
+int
+ad9361_periph_setChipRun(bool run)
+{
+    return set_control(PERIPH_CONTROL_CHIP_RUN, run);
+}
+
+/******************************************************************************
+    [docimport ad9361_periph_setMmcmReset]
+*//**
+    @brief Controls the reset of the MMCM and the RF domain. The FPGA reset
+    holds them in reset. Release the reset only when DataClk runs.
+    @param[in] reset  true: hold in reset. false: release from reset.
+    @return 0 on success, negative errno on error.
+******************************************************************************/
+int
+ad9361_periph_setMmcmReset(bool reset)
+{
+    return set_control(PERIPH_CONTROL_MMCM_RESET, reset);
+}
+
+/******************************************************************************
+    [docimport ad9361_periph_init]
+*//**
+    @brief Initializes the peripheral.
+    @param[in] reg  fpga_reg_t object of the controller registers
+    (initialized, size 0x14 bytes or more).
+    @return 0 on success. -EINVAL if reg is NULL. -EBUSY if the last SPI
+    transaction does not complete.
+******************************************************************************/
+int
+ad9361_periph_init(fpga_reg_t *reg)
+{
+    if (!reg)
+    {
+        LOG_ERR("Fpga register object must be non-NULL.");
+        return -EINVAL;
+    }
+    
+    fpga_reg = reg;
+
+    /* Set the default SPI clock divider. */
+    return ad9361_periph_setClkDiv(CONFIG_AD9361_PERIPH_SPICLK_DIV);
+}

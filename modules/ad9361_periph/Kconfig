@@ -1,0 +1,21 @@
+config AD9361_PERIPH
+	bool "Enable the ad9361_periph lib"
+	select FPGA_REG
+	help
+	  Driver for the Wb_AD9361 HDL module (AD9361 interface with a
+	  Wishbone slave). The driver gives access to the AD9361 registers
+	  through SPI, and controls the resets.
+
+config AD9361_PERIPH_SPICLK_DIV
+	int "Default SPI clock divider"
+	depends on AD9361_PERIPH
+	range 0 255
+	default 9
+	help
+	  ad9361_periph_init() writes this value to SPI_CLKDIV. The SPI clock
+	  period is 2 * (divider + 1) SysClk cycles. With a 100 MHz SysClk,
+	  the default gives 5 MHz.
+
+module = AD9361_PERIPH
+module-str = "ad9361_periph"
+source "subsys/logging/Kconfig.template.log_config"
