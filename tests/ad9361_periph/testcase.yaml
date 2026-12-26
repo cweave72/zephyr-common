@@ -1,0 +1,5 @@
+tests:
+  ad9361_periph_tests.spi:
+    platform_allow:
+      - qemu_cortex_a9
+    tags: ad9361_periph

@@ -53,6 +53,7 @@ STATUS (0x10): Interface status.
 #define PERIPH_SPI_CLKDIV       0x8
 #define PERIPH_CONTROL          0xc
 #define PERIPH_STATUS           0x10
+#define REG_SPACE_SIZE          0x14
 
 /* Bit masks for SPI_CTRL reg */
 #define PERIPH_SPI_CTRL_W_NR   ((uint32_t)(0x1 << 23))
@@ -91,6 +92,24 @@ static fpga_reg_t *fpga_reg = NULL;
 static K_MUTEX_DEFINE(mut);
 #define lock()      k_mutex_lock(&mut, K_FOREVER)
 #define unlock()    k_mutex_unlock(&mut)
+
+/******************************************************************************
+    check_init
+*//**
+    @brief Checks that the driver is initialized. Call with the lock held.
+    @return 0 on success. -EINVAL if the driver is not initialized.
+******************************************************************************/
+static int
+check_init(void)
+{
+    if (fpga_reg == NULL)
+    {
+        LOG_ERR("Driver is not initialized.");
+        return -EINVAL;
+    }
+
+    return 0;
+}
 
 /******************************************************************************
     wait_spi_idle
@@ -136,13 +155,19 @@ wait_spi_idle(uint32_t *status)
     busy here after a timeout of the last transaction.
     @param[in] offset  Register offset.
     @param[in] val  Value to write.
-    @return 0 on success. -EBUSY if BUSY stays 1. There is then no write.
+    @return 0 on success. -EINVAL if the driver is not initialized. -EBUSY if
+    BUSY stays 1. There is no write on error.
 ******************************************************************************/
 static int
 write_spi_reg(uint32_t offset, uint32_t val)
 {
     uint32_t status;
     int ret;
+
+    if ((ret = check_init()) < 0)
+    {
+        return ret;
+    }
 
     if ((ret = wait_spi_idle(&status)) < 0)
     {
@@ -168,7 +193,8 @@ set_control(uint32_t mask, bool state)
     int ret;
 
     lock();
-    if ((ret = PERIPH_PEEK(PERIPH_CONTROL, &val)) == 0)
+    if (((ret = check_init()) == 0) &&
+        ((ret = PERIPH_PEEK(PERIPH_CONTROL, &val)) == 0))
     {
         val = state ? (val | mask) : (val & ~mask);
         ret = PERIPH_POKE(PERIPH_CONTROL, val);
@@ -188,7 +214,8 @@ set_control(uint32_t mask, bool state)
     @brief Sets the SPI clock divider.
     @param[in] divider  Clock divider. Spi clk period = 2*(divider+1) system
     clock cycles. Try divider=8 for 18 system ticks per Spi clock period.
-    @return 0 on success. -EBUSY if the last SPI transaction does not complete.
+    @return 0 on success. -EINVAL if the driver is not initialized. -EBUSY if
+    the last SPI transaction does not complete.
 ******************************************************************************/
 int
 ad9361_periph_setClkDiv(uint8_t divider)
@@ -212,9 +239,9 @@ ad9361_periph_setClkDiv(uint8_t divider)
     @brief Performs an RFIC register write.
     @param[in] addr  RFIC addr (0 to 0x3ff).
     @param[in] data  Data to write.
-    @return 0 on success. -EINVAL if addr is out of range. -EBUSY if the
-    last SPI transaction does not complete. -ETIMEDOUT if this SPI transaction
-    does not complete.
+    @return 0 on success. -EINVAL if addr is out of range or the driver is not
+    initialized. -EBUSY if the last SPI transaction does not complete.
+    -ETIMEDOUT if this SPI transaction does not complete.
 ******************************************************************************/
 int
 ad9361_periph_regWrite(uint16_t addr, uint8_t data)
@@ -254,9 +281,9 @@ exit:
     @brief Performs an RFIC register read.
     @param[in] addr  RFIC addr (0 to 0x3ff).
     @param[out] data  Returned read data. Does not change on error.
-    @return 0 on success. -EINVAL if addr is out of range. -EBUSY if the
-    last SPI transaction does not complete. -ETIMEDOUT if this SPI transaction
-    does not complete.
+    @return 0 on success. -EINVAL if addr is out of range or the driver is not
+    initialized. -EBUSY if the last SPI transaction does not complete.
+    -ETIMEDOUT if this SPI transaction does not complete.
 ******************************************************************************/
 int
 ad9361_periph_regRead(uint16_t addr, uint8_t *data)
@@ -301,7 +328,7 @@ exit:
     reset. Set run to true before the first RFIC register access.
     @param[in] run  true: release the RFIC from reset. false: hold the RFIC in
     reset.
-    @return 0 on success, negative errno on error.
+    @return 0 on success. -EINVAL if the driver is not initialized.
 ******************************************************************************/
 int
 ad9361_periph_setChipRun(bool run)
@@ -315,7 +342,7 @@ ad9361_periph_setChipRun(bool run)
     @brief Controls the reset of the MMCM and the RF domain. The FPGA reset
     holds them in reset. Release the reset only when DataClk runs.
     @param[in] reset  true: hold in reset. false: release from reset.
-    @return 0 on success, negative errno on error.
+    @return 0 on success. -EINVAL if the driver is not initialized.
 ******************************************************************************/
 int
 ad9361_periph_setMmcmReset(bool reset)
@@ -326,23 +353,35 @@ ad9361_periph_setMmcmReset(bool reset)
 /******************************************************************************
     [docimport ad9361_periph_init]
 *//**
-    @brief Initializes the peripheral.
+    @brief Initializes the peripheral. Call before all other functions. After
+    -EBUSY, the driver is not initialized. Call the function again.
     @param[in] reg  fpga_reg_t object of the controller registers
     (initialized, size 0x14 bytes or more).
-    @return 0 on success. -EINVAL if reg is NULL. -EBUSY if the last SPI
-    transaction does not complete.
+    @return 0 on success. -EINVAL if reg is NULL, not mapped, or too small.
+    -EBUSY if the last SPI transaction does not complete.
 ******************************************************************************/
 int
 ad9361_periph_init(fpga_reg_t *reg)
 {
-    if (!reg)
+    int ret;
+
+    if ((reg == NULL) || !reg->mapped || (reg->size < REG_SPACE_SIZE))
     {
-        LOG_ERR("Fpga register object must be non-NULL.");
+        LOG_ERR("reg must be an initialized fpga_reg_t object of "
+            "%u bytes or more.", (unsigned int)REG_SPACE_SIZE);
         return -EINVAL;
     }
-    
+
+    lock();
     fpga_reg = reg;
 
     /* Set the default SPI clock divider. */
-    return ad9361_periph_setClkDiv(CONFIG_AD9361_PERIPH_SPICLK_DIV);
+    ret = ad9361_periph_setClkDiv(CONFIG_AD9361_PERIPH_SPICLK_DIV);
+    if (ret < 0)
+    {
+        fpga_reg = NULL;
+    }
+    unlock();
+
+    return ret;
 }
