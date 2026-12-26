@@ -1,0 +1,46 @@
+config AD9361_NOOS
+	bool "Enable the ad9361_noos lib"
+	depends on DT_HAS_CWEAVE72_AD9361_NOOS_ENABLED
+	select AD9361_PERIPH
+	help
+	  The Analog Devices no-OS driver for the AD9361, AD9363, and AD9364.
+	  The driver uses the ad9361_periph module for SPI and chip reset. It
+	  needs heap memory from the C library
+	  (CONFIG_COMMON_LIBC_MALLOC_ARENA_SIZE). The board devicetree must have
+	  a node with the compatible cweave72,ad9361-noos.
+
+if AD9361_NOOS
+
+choice AD9361_NOOS_DEVICE
+	prompt "RFIC device"
+	default AD9361_NOOS_DEVICE_AD9363A
+	help
+	  The device sets the LO frequency range and the bandwidth range of the
+	  driver. ad9361_noos_defaultParams() selects the same device.
+
+config AD9361_NOOS_DEVICE_AD9361
+	bool "AD9361"
+
+config AD9361_NOOS_DEVICE_AD9363A
+	bool "AD9363A"
+
+config AD9361_NOOS_DEVICE_AD9364
+	bool "AD9364"
+
+endchoice
+
+config AD9361_NOOS_VERBOSE
+	bool "Print the error and warning messages of the no-OS driver"
+	default y
+	help
+	  The no-OS driver prints its messages with printf().
+
+config AD9361_NOOS_DEBUG
+	bool "Print the debug messages of the no-OS driver"
+	depends on AD9361_NOOS_VERBOSE
+
+endif # AD9361_NOOS
+
+module = AD9361_NOOS
+module-str = "ad9361_noos"
+source "subsys/logging/Kconfig.template.log_config"

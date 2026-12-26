@@ -8,4 +8,5 @@ target_sources(app PRIVATE ${app_sources})
 # The test replaces the register access functions with a model of the HDL.
 zephyr_ld_options(
     -Wl,--wrap=fpga_reg_readArray32
-    -Wl,--wrap=fpga_reg_writeArray32)
+    -Wl,--wrap=fpga_reg_writeArray32
+    -Wl,--wrap=fpga_reg_writebit)

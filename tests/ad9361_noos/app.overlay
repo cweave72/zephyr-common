@@ -1,0 +1,13 @@
+/* The same wiring as the board pluto_cpu1. */
+/ {
+	rfic: ad9361 {
+		compatible = "cweave72,ad9361-noos";
+		reference-clock-frequency = <40000000>;
+		adi,xo-disable-use-ext-refclk-enable;
+		adi,full-port-enable;
+		adi,swap-ports-enable;
+		adi,pp-rx-swap-enable;
+		adi,pp-tx-swap-enable;
+		adi,rx-frame-pulse-mode-enable;
+	};
+};

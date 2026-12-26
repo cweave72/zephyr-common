@@ -1,0 +1,12 @@
+common:
+  platform_allow:
+    - qemu_cortex_a9
+  tags: ad9361_noos
+tests:
+  ad9361_noos_tests.ad9363a: {}
+  ad9361_noos_tests.ad9361:
+    extra_configs:
+      - CONFIG_AD9361_NOOS_DEVICE_AD9361=y
+  ad9361_noos_tests.ad9364:
+    extra_configs:
+      - CONFIG_AD9361_NOOS_DEVICE_AD9364=y

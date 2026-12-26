@@ -72,6 +72,55 @@ int
 ad9361_periph_setMmcmReset(bool reset);
 
 /******************************************************************************
+    [docexport ad9361_periph_setTrxExtCtrl]
+*//**
+    @brief Selects the source of the ENABLE and TXNRX pins of the RFIC. The FPGA
+    reset selects setRxOn and setTxOn.
+    @param[in] enable  true: the HDL ports Rx_on and Tx_on control the pins.
+    false: setRxOn and setTxOn control the pins.
+    @return 0 on success. -EINVAL if the driver is not initialized.
+******************************************************************************/
+int
+ad9361_periph_setTrxExtCtrl(bool enable);
+
+/******************************************************************************
+    [docexport ad9361_periph_setRxOn]
+*//**
+    @brief Controls the ENABLE pin of the RFIC. In FDD independent mode, the pin
+    turns the receiver on and off. The pin changes only while the MMCM is
+    locked. The value has no effect while the
+    HDL ports control the pin (setTrxExtCtrl).
+    @param[in] on  true: drive the pin high. false: drive the pin low.
+    @return 0 on success. -EINVAL if the driver is not initialized.
+******************************************************************************/
+int
+ad9361_periph_setRxOn(bool on);
+
+/******************************************************************************
+    [docexport ad9361_periph_setTxOn]
+*//**
+    @brief Controls the TXNRX pin of the RFIC. In FDD independent mode, the pin
+    turns the transmitter on and off. The pin changes only while the MMCM is
+    locked. The value has no effect while the
+    HDL ports control the pin (setTrxExtCtrl).
+    @param[in] on  true: drive the pin high. false: drive the pin low.
+    @return 0 on success. -EINVAL if the driver is not initialized.
+******************************************************************************/
+int
+ad9361_periph_setTxOn(bool on);
+
+/******************************************************************************
+    [docexport ad9361_periph_isLocked]
+*//**
+    @brief Reads the lock state of the MMCM. The MMCM locks only when DataClk
+    runs at the frequency of the HDL design and the MMCM reset is released.
+    @param[out] locked  true if the MMCM is locked. Does not change on error.
+    @return 0 on success. -EINVAL if the driver is not initialized.
+******************************************************************************/
+int
+ad9361_periph_isLocked(bool *locked);
+
+/******************************************************************************
     [docexport ad9361_periph_init]
 *//**
     @brief Initializes the peripheral. Call before all other functions. After

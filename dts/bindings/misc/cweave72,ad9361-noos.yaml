@@ -1,0 +1,90 @@
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Board wiring of an AD9361, AD9363, or AD9364 for the ad9361_noos module. The
+  properties with the prefix "adi," have the same name and function as the
+  properties of the ADI Linux driver. The application gives the radio settings
+  (ad9361_noos_cfg_t), not this node.
+
+compatible: "cweave72,ad9361-noos"
+
+include: base.yaml
+
+properties:
+  reference-clock-frequency:
+    type: int
+    required: true
+    description: Nominal frequency of the reference clock in Hz.
+
+  adi,xo-disable-use-ext-refclk-enable:
+    type: boolean
+    description: |
+      The reference clock comes from an external oscillator, not from a
+      crystal on the XTALP and XTALN pins.
+
+  adi,2rx-2tx-mode-enable:
+    type: boolean
+    description: The board uses two RX and two TX channels.
+
+  adi,rx-rf-port-input-select:
+    type: int
+    default: 0
+    description: RX input port. 0 = RX1A and RX2A, balanced.
+
+  adi,tx-rf-port-input-select:
+    type: int
+    default: 0
+    description: TX output port. 0 = TX1A and TX2A.
+
+  adi,lvds-mode-enable:
+    type: boolean
+    description: The data interface is LVDS. Without this property, CMOS.
+
+  adi,lvds-bias-mV:
+    type: int
+    default: 75
+    description: LVDS driver amplitude in mV. 75 to 450, step 75.
+
+  adi,lvds-rx-onchip-termination-enable:
+    type: boolean
+    description: Use the 100 ohm termination in the RFIC.
+
+  adi,full-port-enable:
+    type: boolean
+    description: RX and TX each use one complete port.
+
+  adi,swap-ports-enable:
+    type: boolean
+    description: Exchange port 0 and port 1.
+
+  adi,pp-rx-swap-enable:
+    type: boolean
+    description: Exchange I and Q of RX.
+
+  adi,pp-tx-swap-enable:
+    type: boolean
+    description: Exchange I and Q of TX.
+
+  adi,rx-frame-pulse-mode-enable:
+    type: boolean
+    description: RX_FRAME is a pulse, not a level.
+
+  adi,rx-data-clock-delay:
+    type: int
+    default: 0
+    description: Delay of DATA_CLK. 0 to 15, one step is approximately 0.3 ns.
+
+  adi,rx-data-delay:
+    type: int
+    default: 0
+    description: Delay of the RX data and RX_FRAME. 0 to 15.
+
+  adi,tx-fb-clock-delay:
+    type: int
+    default: 0
+    description: Delay of FB_CLK. 0 to 15.
+
+  adi,tx-data-delay:
+    type: int
+    default: 0
+    description: Delay of the TX data and TX_FRAME. 0 to 15.

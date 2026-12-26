@@ -36,10 +36,16 @@ SPI_CLKDIV (0x08): SPI clock divider.
   [31:8]  Reserved.
   [7:0]   DIV     Spi_Clk period = 2 * (DIV + 1) SysClk cycles.
 
-CONTROL (0x0C): Reset control.
-  [31:2]  Reserved.
-  [1]     MMCM_RST  1 = hold the MMCM and RF domain in reset.
-  [0]     CHIP_RUN  0 = drive Rfic_Reset_n low. 1 = drive Rfic_Reset_n high.
+CONTROL (0x0C): Reset and enable control. Maskselect write: bit 0 gives the new
+value of the bits that bits 31..1 select. The other bits do not change.
+  [31:6]  Reserved.
+  [5]     TRX_EXT   0 = the bits RX_ON and TX_ON control Enable and TxNRx.
+                    1 = the ports Rx_on and Tx_on control Enable and TxNRx.
+  [4]     TX_ON     TxNRx level when TRX_EXT = 0.
+  [3]     RX_ON     Enable level when TRX_EXT = 0.
+  [2]     MMCM_RST  1 = hold the MMCM and RF domain in reset.
+  [1]     CHIP_RUN  0 = drive Rfic_Reset_n low. 1 = drive Rfic_Reset_n high.
+  [0]     STATE     Write: new value of the selected bits. Read: 0.
 
 STATUS (0x10): Interface status.
   RX_OVF and TX_UNF stay set until software clears them or the RF domain
@@ -68,8 +74,11 @@ STATUS (0x10): Interface status.
 #define PERIPH_SPI_STATUS_BUSY   ((uint32_t)(0x1 << 8))
 
 /* Bit masks for CONTROL reg */
-#define PERIPH_CONTROL_MMCM_RESET   ((uint32_t)(0x1 << 1))
-#define PERIPH_CONTROL_CHIP_RUN     ((uint32_t)(0x1))
+#define PERIPH_CONTROL_CHIP_RUN     ((uint32_t)(0x1 << 1))
+#define PERIPH_CONTROL_MMCM_RESET   ((uint32_t)(0x1 << 2))
+#define PERIPH_CONTROL_RX_ON        ((uint32_t)(0x1 << 3))
+#define PERIPH_CONTROL_TX_ON        ((uint32_t)(0x1 << 4))
+#define PERIPH_CONTROL_TRX_EXT      ((uint32_t)(0x1 << 5))
 
 /* Bit masks for STATUS reg */
 #define PERIPH_STATUS_TXUNF         ((uint32_t)(0x1) << 2)
@@ -86,6 +95,9 @@ STATUS (0x10): Interface status.
 
 #define PERIPH_PEEK(offset, pval)\
     fpga_reg_read32(fpga_reg, (offset), (pval))
+
+#define PERIPH_POKE_BIT(offset, mask, state)\
+    fpga_reg_writebit(fpga_reg, (offset), (mask), (state))
 
 static fpga_reg_t *fpga_reg = NULL;
 
@@ -180,8 +192,8 @@ write_spi_reg(uint32_t offset, uint32_t val)
 /******************************************************************************
     set_control
 *//**
-    @brief Sets or clears bits of the CONTROL register. The other bits do not
-    change.
+    @brief Sets or clears bits of the CONTROL register with one maskselect
+    write. The other bits do not change.
     @param[in] mask  Bits to change.
     @param[in] state  true: set the bits. false: clear the bits.
     @return 0 on success, negative errno on error.
@@ -189,15 +201,12 @@ write_spi_reg(uint32_t offset, uint32_t val)
 static int
 set_control(uint32_t mask, bool state)
 {
-    uint32_t val;
     int ret;
 
     lock();
-    if (((ret = check_init()) == 0) &&
-        ((ret = PERIPH_PEEK(PERIPH_CONTROL, &val)) == 0))
+    if ((ret = check_init()) == 0)
     {
-        val = state ? (val | mask) : (val & ~mask);
-        ret = PERIPH_POKE(PERIPH_CONTROL, val);
+        ret = PERIPH_POKE_BIT(PERIPH_CONTROL, mask, state ? 1 : 0);
     }
     unlock();
 
@@ -348,6 +357,78 @@ int
 ad9361_periph_setMmcmReset(bool reset)
 {
     return set_control(PERIPH_CONTROL_MMCM_RESET, reset);
+}
+
+/******************************************************************************
+    [docimport ad9361_periph_setTrxExtCtrl]
+*//**
+    @brief Selects the source of the ENABLE and TXNRX pins of the RFIC. The FPGA
+    reset selects setRxOn and setTxOn.
+    @param[in] enable  true: the HDL ports Rx_on and Tx_on control the pins.
+    false: setRxOn and setTxOn control the pins.
+    @return 0 on success. -EINVAL if the driver is not initialized.
+******************************************************************************/
+int
+ad9361_periph_setTrxExtCtrl(bool enable)
+{
+    return set_control(PERIPH_CONTROL_TRX_EXT, enable);
+}
+
+/******************************************************************************
+    [docimport ad9361_periph_setRxOn]
+*//**
+    @brief Controls the ENABLE pin of the RFIC. In FDD independent mode, the pin
+    turns the receiver on and off. The pin changes only while the MMCM is
+    locked. The value has no effect while the
+    HDL ports control the pin (setTrxExtCtrl).
+    @param[in] on  true: drive the pin high. false: drive the pin low.
+    @return 0 on success. -EINVAL if the driver is not initialized.
+******************************************************************************/
+int
+ad9361_periph_setRxOn(bool on)
+{
+    return set_control(PERIPH_CONTROL_RX_ON, on);
+}
+
+/******************************************************************************
+    [docimport ad9361_periph_setTxOn]
+*//**
+    @brief Controls the TXNRX pin of the RFIC. In FDD independent mode, the pin
+    turns the transmitter on and off. The pin changes only while the MMCM is
+    locked. The value has no effect while the
+    HDL ports control the pin (setTrxExtCtrl).
+    @param[in] on  true: drive the pin high. false: drive the pin low.
+    @return 0 on success. -EINVAL if the driver is not initialized.
+******************************************************************************/
+int
+ad9361_periph_setTxOn(bool on)
+{
+    return set_control(PERIPH_CONTROL_TX_ON, on);
+}
+
+/******************************************************************************
+    [docimport ad9361_periph_isLocked]
+*//**
+    @brief Reads the lock state of the MMCM. The MMCM locks only when DataClk
+    runs at the frequency of the HDL design and the MMCM reset is released.
+    @param[out] locked  true if the MMCM is locked. Does not change on error.
+    @return 0 on success. -EINVAL if the driver is not initialized.
+******************************************************************************/
+int
+ad9361_periph_isLocked(bool *locked)
+{
+    uint32_t status;
+    int ret;
+
+    lock();
+    if (((ret = check_init()) == 0) &&
+        ((ret = PERIPH_PEEK(PERIPH_STATUS, &status)) == 0))
+    {
+        *locked = ((status & PERIPH_STATUS_MMCM_LOCKED) != 0);
+    }
+    unlock();
+
+    return ret;
 }
 
 /******************************************************************************

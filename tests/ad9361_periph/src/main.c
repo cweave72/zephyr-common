@@ -26,13 +26,20 @@
 #define SPI_STATUS_REG  0x4
 #define SPI_CLKDIV_REG  0x8
 #define CONTROL_REG     0xc
+#define STATUS_REG      0x10
 #define REG_SPACE_SIZE  0x14
 
 #define SPI_CTRL_W_NR       BIT(23)
 #define SPI_CTRL_ADDR(val)  (((val) >> 8) & 0x3ff)
 #define SPI_STATUS_BUSY     BIT(8)
-#define CONTROL_CHIP_RUN    BIT(0)
-#define CONTROL_MMCM_RST    BIT(1)
+#define CONTROL_STATE       BIT(0)
+#define CONTROL_CHIP_RUN    BIT(1)
+#define CONTROL_MMCM_RST    BIT(2)
+#define CONTROL_RX_ON       BIT(3)
+#define CONTROL_TX_ON       BIT(4)
+#define CONTROL_TRX_EXT     BIT(5)
+#define STATUS_LOCKED       BIT(0)
+#define STATUS_RX_OVF       BIT(1)
 
 /* Product ID register of the RFIC. */
 #define ID_ADDR     0x037
@@ -41,6 +48,9 @@
 /* SPI_TIMEOUT_US of the driver is 200. */
 #define SPI_TIME_SHORT_US   5
 #define SPI_TIME_LONG_US    2000
+
+/* Number of functions that need an initialized driver. */
+#define NUM_CALLS   9
 
 static fpga_reg_t reg;
 
@@ -60,9 +70,11 @@ static uint32_t stall_at_poll;
 static uint32_t num_starts;
 static uint32_t num_polls;
 static uint32_t num_bus_errors;
+static uint32_t num_control_reads;
+static uint32_t num_control_writes;
 
 /* Results of the calls before the first init. */
-static int uninit_ret[5];
+static int uninit_ret[NUM_CALLS];
 
 /* Completes the transaction after its time. Returns the BUSY state. */
 static bool
@@ -104,6 +116,7 @@ __wrap_fpga_reg_readArray32(
 
     if (offset != SPI_STATUS_REG)
     {
+        num_control_reads += (offset == CONTROL_REG) ? 1 : 0;
         *dest = regs[offset / 4];
         return 0;
     }
@@ -144,6 +157,23 @@ __wrap_fpga_reg_writeArray32(
         return 0;
     }
 
+    /* Maskselect write. */
+    if (offset == CONTROL_REG)
+    {
+        uint32_t mask = *src & ~CONTROL_STATE;
+
+        num_control_writes++;
+        if ((*src & CONTROL_STATE) != 0)
+        {
+            regs[offset / 4] |= mask;
+        }
+        else
+        {
+            regs[offset / 4] &= ~mask;
+        }
+        return 0;
+    }
+
     regs[offset / 4] = *src;
     if (offset == SPI_CTRL_REG)
     {
@@ -155,17 +185,42 @@ __wrap_fpga_reg_writeArray32(
     return 0;
 }
 
+/* fpga_reg_writebit() calls the write function in its own source file. The
+   linker does not replace that call. Thus the test also replaces this
+   function. */
+int
+__wrap_fpga_reg_writebit(
+    fpga_reg_t *r,
+    uint32_t offset,
+    uint32_t mask,
+    uint8_t state)
+{
+    uint32_t val = mask | ((state != 0) ? CONTROL_STATE : 0);
+
+    /* CONTROL is the only maskselect register. */
+    if ((offset != CONTROL_REG) || (mask == 0) || ((mask & CONTROL_STATE) != 0))
+    {
+        return -EFAULT;
+    }
+    return __wrap_fpga_reg_writeArray32(r, offset, &val, 1, true);
+}
+
 /* Calls each function that needs an initialized driver. */
 static void
 call_all(int *ret)
 {
     uint8_t data;
+    bool locked;
 
     ret[0] = ad9361_periph_setClkDiv(3);
     ret[1] = ad9361_periph_regWrite(1, 1);
     ret[2] = ad9361_periph_regRead(1, &data);
     ret[3] = ad9361_periph_setChipRun(true);
     ret[4] = ad9361_periph_setMmcmReset(false);
+    ret[5] = ad9361_periph_setRxOn(true);
+    ret[6] = ad9361_periph_setTxOn(true);
+    ret[7] = ad9361_periph_isLocked(&locked);
+    ret[8] = ad9361_periph_setTrxExtCtrl(true);
 }
 
 /* Runs one time, before the first init. */
@@ -196,6 +251,8 @@ before_each(void *fixture)
     num_starts = 0;
     num_polls = 0;
     num_bus_errors = 0;
+    num_control_reads = 0;
+    num_control_writes = 0;
 }
 
 static void
@@ -242,7 +299,7 @@ ZTEST(ad9361_periph_tests, test_not_initialized)
 ZTEST(ad9361_periph_tests, test_init_busy)
 {
     uint8_t data;
-    int ret[5];
+    int ret[NUM_CALLS];
 
     spi_time_us = SPI_TIME_LONG_US;
     zassert_equal(ad9361_periph_regRead(ID_ADDR, &data), -ETIMEDOUT);
@@ -351,4 +408,35 @@ ZTEST(ad9361_periph_tests, test_control)
     zassert_equal(*control, CONTROL_CHIP_RUN | CONTROL_MMCM_RST);
     zassert_ok(ad9361_periph_setChipRun(false));
     zassert_equal(*control, CONTROL_MMCM_RST);
+    zassert_ok(ad9361_periph_setRxOn(true));
+    zassert_equal(*control, CONTROL_MMCM_RST | CONTROL_RX_ON);
+    zassert_ok(ad9361_periph_setTxOn(true));
+    zassert_equal(*control, CONTROL_MMCM_RST | CONTROL_RX_ON | CONTROL_TX_ON);
+    zassert_ok(ad9361_periph_setRxOn(false));
+    zassert_equal(*control, CONTROL_MMCM_RST | CONTROL_TX_ON);
+    zassert_ok(ad9361_periph_setTrxExtCtrl(true));
+    zassert_equal(*control,
+        CONTROL_MMCM_RST | CONTROL_TX_ON | CONTROL_TRX_EXT);
+    zassert_ok(ad9361_periph_setTxOn(false));
+    zassert_equal(*control, CONTROL_MMCM_RST | CONTROL_TRX_EXT);
+    zassert_ok(ad9361_periph_setTrxExtCtrl(false));
+    zassert_equal(*control, CONTROL_MMCM_RST);
+
+    /* Each call is one write. There is no read. */
+    zassert_equal(num_control_writes, 10);
+    zassert_equal(num_control_reads, 0);
+}
+
+ZTEST(ad9361_periph_tests, test_is_locked)
+{
+    bool locked = true;
+
+    /* The other status bits have no effect. */
+    regs[STATUS_REG / 4] = STATUS_RX_OVF;
+    zassert_ok(ad9361_periph_isLocked(&locked));
+    zassert_false(locked);
+
+    regs[STATUS_REG / 4] = STATUS_LOCKED;
+    zassert_ok(ad9361_periph_isLocked(&locked));
+    zassert_true(locked);
 }

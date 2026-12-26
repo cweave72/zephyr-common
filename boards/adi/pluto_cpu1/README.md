@@ -131,6 +131,134 @@ the control register, so it keeps the prescaler and the timer enable bit.
 The upstream Zybo board uses 325 MHz. That value is correct for a Zybo that
 runs bare metal from u-boot, but not for the Pluto under Linux.
 
+### 3.2 RFIC wiring
+
+The radio chip (RFIC) of the ADALM-PLUTO is an AD9363. It connects to the PL,
+not to the PS. Thus Zephyr accesses it through the `Wb_AD9361` peripheral of
+the PL design.
+
+The no-OS driver (`modules/ad9361_noos`) needs to know how the board connects
+the RFIC. An incorrect value can stop the sample clock or exchange the data
+ports. These values are properties of the board, so all applications need the
+same values. The node `rfic` in `pluto_cpu1.dts` contains them:
+
+```
+rfic: ad9361 {
+	compatible = "cweave72,ad9361-noos";
+	reference-clock-frequency = <40000000>;
+	adi,xo-disable-use-ext-refclk-enable;
+	adi,full-port-enable;
+	adi,swap-ports-enable;
+	adi,pp-rx-swap-enable;
+	adi,pp-tx-swap-enable;
+	adi,rx-frame-pulse-mode-enable;
+};
+```
+
+| Property                               | Value on this board                                    |
+| -------------------------------------- | ------------------------------------------------------ |
+| `reference-clock-frequency`            | 40 MHz nominal. See "Reference clock" below            |
+| `adi,xo-disable-use-ext-refclk-enable` | The clock comes from an oscillator, not from a crystal |
+| `adi,full-port-enable`                 | RX and TX each use one complete 12-bit port            |
+| `adi,swap-ports-enable`                | The board exchanges port 0 and port 1                  |
+| `adi,pp-rx-swap-enable`                | The driver exchanges I and Q of RX                     |
+| `adi,pp-tx-swap-enable`                | The driver exchanges I and Q of TX                     |
+| `adi,rx-frame-pulse-mode-enable`       | `RX_FRAME` is a pulse                                  |
+| `adi,lvds-mode-enable` (not set)       | The data interface is CMOS                             |
+| `adi,2rx-2tx-mode-enable` (not set)    | One RX channel and one TX channel                      |
+| Interface delays (not set)             | 0. The PL sends `TxClk` with a shift of 90 degrees     |
+
+The binding `common/dts/bindings/misc/cweave72,ad9361-noos.yaml` lists all
+properties and their defaults.
+
+**This is not the Linux device tree.** The names with the prefix `adi,` are the
+same as in the ADI Linux driver, because the no-OS driver has the same
+parameters. The values come only from `pluto_cpu1.dts`. A change of the Linux
+device tree has no effect on Zephyr.
+
+**Reference clock.** Each ADALM-PLUTO has a small frequency error. An error of
+2.5 ppm moves a 2.4 GHz LO by 6 kHz. The node gives the nominal value because
+the board file is the same for all units. The application gives the measured
+value of its unit in `ref_clk_hz`. U-Boot contains this value in the variable
+`ad936x_ext_refclk`. On Linux, this command shows it as a hexadecimal number:
+
+```
+hexdump -e '1/1 "%02x"' /proc/device-tree/clocks/clock@0/clock-frequency
+```
+
+### 3.3 How the driver gets the wiring
+
+Zephyr does not read a device tree at runtime. The build changes the device
+tree into C macros, and the compiler puts the values into the program. Thus
+the Pluto contains no device tree for Zephyr, and an incorrect node causes a
+build error, not a runtime error. The values go through these steps:
+
+1. **Node.** `pluto_cpu1.dts` contains the node `rfic`. An application overlay
+   can change it.
+2. **Binding.** The build finds the binding with the `compatible` string. The
+   binding gives the type and the default of each property.
+3. **Macros.** The build writes one macro for each property to
+   `build/zephyr/include/generated/zephyr/devicetree_generated.h`.
+4. **Default parameters.** `modules/ad9361_noos/src/ad9361_noos.c` finds the
+   node and puts its properties into the parameter structure of the driver:
+
+   ```c
+   #define RFIC_NODE       DT_COMPAT_GET_ANY_STATUS_OKAY(cweave72_ad9361_noos)
+   #define RFIC_PROP(prop) DT_PROP(RFIC_NODE, prop)
+
+   static const AD9361_InitParam default_params = {
+       .reference_clk_rate = RFIC_PROP(reference_clock_frequency),
+       .swap_ports_enable = RFIC_PROP(adi_swap_ports_enable),
+       ...
+   ```
+
+   In a macro name, `-` and `,` become `_`, and all letters are lowercase. A
+   boolean property gives 1 if the node contains it. If not, it gives 0.
+5. **Start.** `ad9361_noos_start()` copies the default parameters. It adds the
+   radio settings of the application and calls `ad9361_init()` of the driver.
+   A `ref_clk_hz` that is not 0 replaces the reference clock of the node.
+
+The ADI driver itself does not use the device tree. It gets only the
+parameter structure.
+
+Each type of setting has one location:
+
+| Setting                                       | Location                                | Reason                                     |
+| --------------------------------------------- | --------------------------------------- | ------------------------------------------ |
+| Board wiring                                  | Node `rfic`                             | The same for all applications on the board |
+| RFIC device                                   | Kconfig choice `AD9361_NOOS_DEVICE`     | The driver selects code at compile time    |
+| LO, bandwidth, sample rate, gain, attenuation | `ad9361_noos_cfg_t` in the application  | Each application is different              |
+| Measured reference clock                      | `ref_clk_hz` in the application         | Each unit is different                     |
+| Chip tuning (AGC, calibration, RSSI)          | `modules/ad9361_noos/src/ad9361_noos.c` | The same for all boards                    |
+
+### 3.4 Change the wiring
+
+To change a value for one application, use an overlay in the application
+(`boards/pluto_cpu1.overlay`). Do not change the board file:
+
+```
+&rfic {
+	adi,rx-data-delay = <4>;
+	/delete-property/ adi,pp-rx-swap-enable;
+};
+```
+
+A boolean property has no value, so only `/delete-property/` can remove it.
+
+To examine the result, read the node in `build/zephyr/zephyr.dts`.
+
+These rules apply:
+
+- The build stops if the node does not have `reference-clock-frequency`.
+- The build stops if the node has a property that the binding does not have.
+- `CONFIG_AD9361_NOOS` depends on an enabled node. Without the node, the build
+  gives the warning `AD9361_NOOS was assigned the value 'y' but got the value
+  'n'`, and the compiler then does not find `ad9361_noos.h`.
+- The module uses one node. It supports one RFIC.
+
+To use the driver on a different board, add a node with the same `compatible`
+to the device tree of that board. The module does not change.
+
 ## 4. Memory
 
 ### 4.1 The carve-out
@@ -860,7 +988,7 @@ These Linux changes affect the board:
 | `Kconfig`                                             | Custom interrupt controller, `GIC`, `SERIAL_HAS_DRIVER`, trace option |
 | `Kconfig.defconfig`                                   | Minimal log mode with the trace console                               |
 | `pluto_cpu1_defconfig`                                | Timer, clock rate, reset hook off, UART console                       |
-| `pluto_cpu1.dts`                                      | Memory, chosen nodes, disabled Linux hardware, TX-only UART           |
+| `pluto_cpu1.dts`                                      | Memory, chosen nodes, RFIC wiring, TX-only UART, no Linux hardware    |
 | `pluto_cpu1.yaml`                                     | Twister data                                                          |
 | `CMakeLists.txt`                                      | Board library sources and the resource table section                  |
 | `early_init.c`                                        | Cache invalidation, ACTLR.SMP, branch prediction, VBAR                |
@@ -873,6 +1001,8 @@ These Linux changes affect the board:
 | `common/dts/bindings/serial/adi,pluto-uart-tx.yaml`   | Binding of the transmit-only UART                                     |
 | `common/dts/bindings/misc/cweave72,amp-pipe.yaml`     | Binding of the AMP pipe                                               |
 | `common/dts/bindings/misc/cweave72,amp-pipe-eth.yaml` | Binding of the AMP pipe network interface                             |
+| `common/dts/bindings/misc/cweave72,ad9361-noos.yaml`  | Binding of the RFIC wiring (3.2)                                      |
+| `common/dts/bindings/vendor-prefixes.txt`             | Vendor prefix `cweave72` of the bindings                              |
 
 ### 15.2 Kconfig settings
 

@@ -1,0 +1,3 @@
+# Vendor prefixes of the bindings in this repository.
+# <prefix><tab><description>
+cweave72	cweave72 (zephyr-common)
