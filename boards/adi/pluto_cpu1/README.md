@@ -214,8 +214,9 @@ build error, not a runtime error. The values go through these steps:
 
    In a macro name, `-` and `,` become `_`, and all letters are lowercase. A
    boolean property gives 1 if the node contains it. If not, it gives 0.
-5. **Start.** `ad9361_noos_start()` copies the default parameters. It adds the
-   radio settings of the application and calls `ad9361_init()` of the driver.
+5. **Start.** The application calls `ad9361_if_configure()`. The module copies the
+   default parameters, adds the radio settings of the application, and calls
+   `ad9361_init()` of the driver.
    A `ref_clk_hz` that is not 0 replaces the reference clock of the node.
 
 The ADI driver itself does not use the device tree. It gets only the
@@ -223,13 +224,13 @@ parameter structure.
 
 Each type of setting has one location:
 
-| Setting                                       | Location                                | Reason                                     |
-| --------------------------------------------- | --------------------------------------- | ------------------------------------------ |
-| Board wiring                                  | Node `rfic`                             | The same for all applications on the board |
-| RFIC device                                   | Kconfig choice `AD9361_NOOS_DEVICE`     | The driver selects code at compile time    |
-| LO, bandwidth, sample rate, gain, attenuation | `ad9361_noos_cfg_t` in the application  | Each application is different              |
-| Measured reference clock                      | `ref_clk_hz` in the application         | Each unit is different                     |
-| Chip tuning (AGC, calibration, RSSI)          | `modules/ad9361_noos/src/ad9361_noos.c` | The same for all boards                    |
+| Setting                              | Location                                | Reason                                     |
+| ------------------------------------ | --------------------------------------- | ------------------------------------------ |
+| Board wiring                         | Node `rfic`                             | The same for all applications on the board |
+| RFIC device                          | Kconfig choice `AD9361_NOOS_DEVICE`     | The driver selects code at compile time    |
+| LO, bandwidth, gain, attenuation     | `ad9361_if_cfg_t` in the application    | Each application is different              |
+| Measured reference clock             | `ref_clk_hz` in the application         | Each unit is different                     |
+| Chip tuning (AGC, calibration, RSSI) | `modules/ad9361_noos/src/ad9361_noos.c` | The same for all boards                    |
 
 ### 3.4 Change the wiring
 
@@ -253,7 +254,7 @@ These rules apply:
 - The build stops if the node has a property that the binding does not have.
 - `CONFIG_AD9361_NOOS` depends on an enabled node. Without the node, the build
   gives the warning `AD9361_NOOS was assigned the value 'y' but got the value
-  'n'`, and the compiler then does not find `ad9361_noos.h`.
+  'n'`, and the compiler then does not find `ad9361_if.h`.
 - The module uses one node. It supports one RFIC.
 
 To use the driver on a different board, add a node with the same `compatible`

@@ -11,6 +11,7 @@
 #include <zephyr/ztest.h>
 #include "ad9361_periph.h"
 #include "ad9361_noos.h"
+#include "noos_internal.h"
 #include "rfic_model.h"
 
 #define REF_CLK_HZ      40000000ULL
@@ -329,19 +330,18 @@ ZTEST(ad9361_noos_init, test_board_wiring)
     zassert_equal(model.regs[0x03c], 0);
 }
 
-static ad9361_noos_cfg_t cfg;
+static ad9361_if_cfg_t cfg;
 
 static void
 before_start(void *fixture)
 {
     before_each(fixture);
-    cfg = (ad9361_noos_cfg_t){
+    cfg = (ad9361_if_cfg_t){
         .rx_lo_hz = 915000000,
         .tx_lo_hz = 1300000000,
-        .bandwidth_hz = 10000000,
-        .sample_rate_hz = AD9361_NOOS_DEFAULT_RATE_HZ,
-        .rx_gain_db = 30,
-        .tx_atten_mdb = 20000,
+        .bandwidth = AD9361_IF_BW_5M,
+        .rx_gain_db = {30, 40},
+        .tx_atten_mdb = {20000, 20000},
     };
 }
 
@@ -350,7 +350,7 @@ ZTEST_SUITE(ad9361_noos_start, NULL, NULL, before_start, after_each, NULL);
 static void
 start_error(int expected)
 {
-    int ret = ad9361_noos_start(&cfg, &phy);
+    int ret = noos_start(&cfg, &phy);
 
     zassert_equal(ret, expected, "%d", ret);
     zassert_is_null(phy);
@@ -359,25 +359,27 @@ start_error(int expected)
     zassert_equal(heap_used, 0, "%zu bytes stay", heap_used);
 }
 
+/* The start uses the base configuration, not the bandwidth and the attenuation
+   of cfg. ad9361_if writes them later. */
 ZTEST(ad9361_noos_start, test_settings)
 {
     uint32_t val;
     int32_t gain;
 
     model.tx_on = true;
-    zassert_ok(ad9361_noos_start(&cfg, &phy));
+    zassert_ok(noos_start(&cfg, &phy));
     zassert_false(model.gain_is_held);
 
     zassert_within(rx_lo(), cfg.rx_lo_hz, 10, "%llu", rx_lo());
     zassert_within(tx_lo(), cfg.tx_lo_hz, 10, "%llu", tx_lo());
     zassert_ok(ad9361_get_rx_rf_bandwidth(phy, &val));
-    zassert_equal(val, cfg.bandwidth_hz);
+    zassert_equal(val, 20000000);
     zassert_ok(ad9361_get_tx_rf_bandwidth(phy, &val));
-    zassert_equal(val, cfg.bandwidth_hz);
+    zassert_equal(val, 20000000);
     zassert_ok(ad9361_get_rx_rf_gain(phy, 0, &gain));
-    zassert_equal(gain, cfg.rx_gain_db, "%d", gain);
+    zassert_equal(gain, 30, "%d", gain);
     val = ((model.regs[0x074] & 1) << 8) | model.regs[0x073];
-    zassert_equal(val * 250, cfg.tx_atten_mdb, "%u", val);
+    zassert_equal(val * 250, 89750, "%u", val);
     zassert_equal(model.regs[0x0fa] & 0x0f, 0);
 
     /* FDD independent mode, RX on, TX off. */
@@ -395,7 +397,7 @@ ZTEST(ad9361_noos_start, test_gain_after_lo_change)
 {
     int32_t gain;
 
-    zassert_ok(ad9361_noos_start(&cfg, &phy));
+    zassert_ok(noos_start(&cfg, &phy));
     zassert_ok(ad9361_set_rx_lo_freq(phy, 2400000000ULL));
     zassert_ok(ad9361_set_rx_lo_freq(phy, cfg.rx_lo_hz));
     zassert_ok(ad9361_get_rx_rf_gain(phy, 0, &gain));
@@ -413,56 +415,39 @@ ZTEST(ad9361_noos_start, test_unit_ref_clk)
 {
     cfg.ref_clk_hz = UNIT_REF_CLK_HZ;
     ref_clk = UNIT_REF_CLK_HZ;
-    zassert_ok(ad9361_noos_start(&cfg, &phy));
+    zassert_ok(noos_start(&cfg, &phy));
     zassert_within(rx_lo(), cfg.rx_lo_hz, 10, "%llu", rx_lo());
     zassert_within(tx_lo(), cfg.tx_lo_hz, 10, "%llu", tx_lo());
     zassert_within(bbpll(), 983040000, 20, "%llu", bbpll());
 }
 
-ZTEST(ad9361_noos_start, test_sample_rate)
+/* In 1R1T, the gain of the channel in use goes to the RFIC. */
+ZTEST(ad9361_noos_start, test_gain_of_channel)
 {
-    uint64_t rate;
-    uint32_t filter;
+    int32_t gain;
 
-    cfg.sample_rate_hz = 20000000;
-    zassert_ok(ad9361_noos_start(&cfg, &phy));
-
-    filter = model.regs[0x003];
-    rate = bbpll() >> (model.regs[0x00a] & 7);
-    rate /= ((filter >> 4) & 3) + 1;
-    rate >>= ((filter >> 3) & 1) + ((filter >> 2) & 1);
-    zassert_within(rate, cfg.sample_rate_hz, 10, "%llu", rate);
-
+    if (IS_ENABLED(CONFIG_AD9361_NOOS_DEVICE_AD9364))
+    {
+        return;
+    }
+    cfg.rx_channel = 1;
+    zassert_ok(noos_start(&cfg, &phy));
+    zassert_ok(ad9361_get_rx_rf_gain(phy, 0, &gain));
+    zassert_equal(gain, 40, "%d", gain);
     zassert_ok(ad9361_remove(phy));
     phy = NULL;
-    cfg.sample_rate_hz = 100000000;
-    zassert_not_ok(ad9361_noos_start(&cfg, &phy));
-    zassert_is_null(phy);
+
+    cfg.two_rx_two_tx = true;
+    zassert_ok(noos_start(&cfg, &phy));
+    zassert_ok(ad9361_get_rx_rf_gain(phy, 0, &gain));
+    zassert_equal(gain, 30, "%d", gain);
+    zassert_ok(ad9361_get_rx_rf_gain(phy, 1, &gain));
+    zassert_equal(gain, 40, "%d", gain);
 }
 
-ZTEST(ad9361_noos_start, test_out_of_range)
+ZTEST(ad9361_noos_start, test_gain_out_of_range)
 {
-    const ad9361_noos_cfg_t good = cfg;
-
-    zassert_equal(ad9361_noos_start(NULL, &phy), -EINVAL);
-    zassert_equal(ad9361_noos_start(&cfg, NULL), -EINVAL);
-
-    cfg.rx_lo_hz = 10000000;
-    start_error(-EINVAL);
-    cfg = good;
-    cfg.tx_lo_hz = 7000000000ULL;
-    start_error(-EINVAL);
-    cfg = good;
-    cfg.bandwidth_hz = 60000000;
-    start_error(-EINVAL);
-    cfg = good;
-    cfg.rx_gain_db = 100;
-    start_error(-EINVAL);
-    cfg = good;
-    cfg.tx_atten_mdb = 89751;
-    start_error(-EINVAL);
-    cfg = good;
-    cfg.sample_rate_hz = 0;
+    cfg.rx_gain_db[0] = 100;
     start_error(-EINVAL);
 }
 
@@ -475,7 +460,8 @@ ZTEST(ad9361_noos_start, test_no_pll_lock)
 ZTEST(ad9361_noos_start, test_no_mmcm_lock)
 {
     model.no_mmcm_lock = true;
-    start_error(-EIO);
+    zassert_ok(noos_start(&cfg, &phy));
+    zassert_not_null(phy);
 }
 
 ZTEST(ad9361_noos_start, test_start_spi_error)

@@ -293,11 +293,9 @@ static const AD9361_InitParam default_params = {
 /******************************************************************************
     [docimport ad9361_noos_defaultParams]
 *//**
-    @brief Fills the initial parameters for an application that needs full
-    control. The board wiring comes from the devicetree node
-    cweave72,ad9361-noos. The other values are defaults: FDD, 30.72 MSPS.
-    Change the values that the application needs. Then call ad9361_init().
-    Usually, use ad9361_noos_start() instead.
+    @brief Fills the initial parameters of ad9361_init(). The board wiring
+    comes from the devicetree node cweave72,ad9361-noos. The other values are
+    defaults: FDD, 30.72 MSPS.
     @param[out] params  Initial parameters.
     @note The gain control mode is manual (MGC). The TX attenuation is 89.75 dB
     (the maximum). SPI controls the state of the RFIC. After ad9361_init(), the

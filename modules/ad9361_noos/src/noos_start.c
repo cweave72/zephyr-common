@@ -1,7 +1,7 @@
 /*******************************************************************************
  *  @file: noos_start.c
  *
- *  @brief: Start of the RFIC with the radio settings of the application.
+ *  @brief: Start of the RFIC with the base configuration.
 *******************************************************************************/
 #include <errno.h>
 #include <stdbool.h>
@@ -9,51 +9,26 @@
 #include <zephyr/logging/log.h>
 #include "ad9361_periph.h"
 #include "ad9361_noos.h"
+#include "noos_internal.h"
 
 LOG_MODULE_DECLARE(ad9361_noos, CONFIG_AD9361_NOOS_LOG_LEVEL);
 
 /* The MMCM of the HDL locks in less than 1 ms. */
 #define MMCM_LOCK_TIMEOUT_MS    10
 
-#define TX_ATTEN_MAX_MDB        89750
+/* RF bandwidth of the base configuration. */
+#define BASE_BANDWIDTH_HZ       20000000
 
-/* ad9361.c has this function, but ad9361.h does not declare it. */
-int32_t
-ad9361_validate_rfpll(struct ad9361_rf_phy *phy, bool is_tx, uint64_t freq);
-
-/* Holds the RFIC and the RF domain of the HDL in reset. */
-static void
-stop_chip(void)
+void
+noos_stopChip(void)
 {
     (void)ad9361_periph_setMmcmReset(true);
     (void)ad9361_periph_setChipRun(false);
 }
 
-/* The driver replaces or ignores a value that is out of range. */
-static int
-check_range(struct ad9361_rf_phy *phy, const ad9361_noos_cfg_t *cfg)
-{
-    if (ad9361_validate_rfpll(phy, false, cfg->rx_lo_hz) != 0)
-    {
-        LOG_ERR("rx_lo_hz is out of range: %llu", cfg->rx_lo_hz);
-        return -EINVAL;
-    }
-    if (ad9361_validate_rfpll(phy, true, cfg->tx_lo_hz) != 0)
-    {
-        LOG_ERR("tx_lo_hz is out of range: %llu", cfg->tx_lo_hz);
-        return -EINVAL;
-    }
-    if (ad9361_validate_rf_bw(phy, cfg->bandwidth_hz) != cfg->bandwidth_hz)
-    {
-        LOG_ERR("bandwidth_hz is out of range: %u", cfg->bandwidth_hz);
-        return -EINVAL;
-    }
-    return 0;
-}
-
 /* The driver does not give an error when a PLL does not lock. */
-static int
-check_plls(struct ad9361_rf_phy *phy)
+int
+noos_checkPlls(struct ad9361_rf_phy *phy)
 {
     int32_t bbpll = ad9361_spi_read(phy->spi, REG_CH_1_OVERFLOW);
     int32_t rx = ad9361_spi_read(phy->spi, REG_RX_CP_OVERRANGE_VCO_LOCK);
@@ -73,103 +48,36 @@ check_plls(struct ad9361_rf_phy *phy)
     return 0;
 }
 
-static int
-start_mmcm(void)
+int
+noos_startMmcm(bool *locked)
 {
-    bool locked = false;
     int ret;
 
+    *locked = false;
     ret = ad9361_periph_setMmcmReset(false);
     for (uint32_t i = 0; (ret == 0) && (i < MMCM_LOCK_TIMEOUT_MS); i++)
     {
         k_msleep(1);
-        ret = ad9361_periph_isLocked(&locked);
-        if (locked)
+        ret = ad9361_periph_isLocked(locked);
+        if (*locked)
         {
-            return ret;
+            break;
         }
-    }
-    if (ret == 0)
-    {
-        LOG_ERR("The MMCM does not lock. Compare the sample rate with the "
-            "DataClk frequency of the HDL.");
-        ret = -EIO;
     }
     return ret;
 }
 
-/* Sets the RX gain and reads it back. RX must be on: the chip uses a new gain
-   only when RX is on, and an LO change before that restores the old gain. */
+/* Sets the pins to RX on, TX off, and gives them the control of the state. In
+   TDD, the pin TXNRX must not change while ENABLE is high. */
 static int
-set_gain(struct ad9361_rf_phy *phy, int32_t gain_db)
-{
-    uint8_t num_ch = phy->pdata->rx2tx2 ? 2 : 1;
-
-    for (uint8_t ch = 0; ch < num_ch; ch++)
-    {
-        int32_t actual = 0;
-
-        if (ad9361_set_rx_rf_gain(phy, ch, gain_db) != 0)
-        {
-            LOG_ERR("rx_gain_db is out of range: %d", gain_db);
-            return -EINVAL;
-        }
-        if ((ad9361_get_rx_rf_gain(phy, ch, &actual) != 0) ||
-            (actual != gain_db))
-        {
-            LOG_ERR("RX gain is %d dB, not %d dB.", actual, gain_db);
-            return -EIO;
-        }
-    }
-    return 0;
-}
-
-/* Sets the values that ad9361_init() does not set. Turns RX on and TX off. */
-static int
-configure(struct ad9361_rf_phy *phy, const ad9361_noos_cfg_t *cfg)
+start_pin_control(struct ad9361_rf_phy *phy, bool tdd)
 {
     int ret;
-
-    ret = check_range(phy, cfg);
-    if (ret != 0)
-    {
-        return ret;
-    }
-
-    /* The initial parameters have the path clocks for one sample rate. */
-    if (cfg->sample_rate_hz != AD9361_NOOS_DEFAULT_RATE_HZ)
-    {
-        ret = ad9361_set_rx_sampling_freq(phy, cfg->sample_rate_hz);
-        if (ret != 0)
-        {
-            LOG_ERR("sample_rate_hz is not possible: %u", cfg->sample_rate_hz);
-            return ret;
-        }
-    }
-
-    ret = check_plls(phy);
-    if (ret != 0)
-    {
-        return ret;
-    }
-
-    ret = set_gain(phy, cfg->rx_gain_db);
-    if (ret != 0)
-    {
-        return ret;
-    }
-
-    /* The Enable and TxNRx pins change only while the MMCM is locked. */
-    ret = start_mmcm();
-    if (ret != 0)
-    {
-        return ret;
-    }
 
     ret = ad9361_periph_setTrxExtCtrl(false);
     if (ret == 0)
     {
-        ret = ad9361_periph_setRxOn(true);
+        ret = ad9361_periph_setRxOn(!tdd);
     }
     if (ret == 0)
     {
@@ -177,54 +85,78 @@ configure(struct ad9361_rf_phy *phy, const ad9361_noos_cfg_t *cfg)
     }
     if (ret == 0)
     {
-        ret = ad9361_set_en_state_machine_mode(phy,
+        ret = ad9361_set_en_state_machine_mode(phy, tdd ? ENSM_MODE_PINCTRL :
             ENSM_MODE_PINCTRL_FDD_INDEP);
+    }
+    if ((ret == 0) && tdd)
+    {
+        k_msleep(1);
+        ret = ad9361_periph_setRxOn(true);
+    }
+    return ret;
+}
+
+/* Sets the RX gain and reads it back. RX must be on: the chip uses a new gain
+   only when RX is on, and an LO change before that restores the old gain. */
+static int
+set_gain(struct ad9361_rf_phy *phy, uint8_t ch, int32_t gain_db)
+{
+    int32_t actual = 0;
+
+    if (ad9361_set_rx_rf_gain(phy, ch, gain_db) != 0)
+    {
+        LOG_ERR("The RX gain is out of range: %d", gain_db);
+        return -EINVAL;
+    }
+    if ((ad9361_get_rx_rf_gain(phy, ch, &actual) != 0) || (actual != gain_db))
+    {
+        LOG_ERR("RX gain is %d dB, not %d dB.", actual, gain_db);
+        return -EIO;
+    }
+    return 0;
+}
+
+/* Sets the values that ad9361_init() does not set. Turns RX on and TX off. */
+static int
+configure(struct ad9361_rf_phy *phy, const ad9361_if_cfg_t *cfg)
+{
+    bool locked;
+    int ret;
+
+    ret = noos_checkPlls(phy);
+    if (ret != 0)
+    {
+        return ret;
+    }
+
+    /* In 1R1T, the driver uses channel 0 for the channel in use. */
+    ret = set_gain(phy, 0, cfg->rx_gain_db[cfg->two_rx_two_tx ? 0 :
+        cfg->rx_channel]);
+    if ((ret == 0) && cfg->two_rx_two_tx)
+    {
+        ret = set_gain(phy, 1, cfg->rx_gain_db[1]);
     }
     if (ret != 0)
     {
         return ret;
     }
 
-    ret = ad9361_set_tx_attenuation(phy, 0, cfg->tx_atten_mdb);
-    if ((ret == 0) && phy->pdata->rx2tx2)
+    /* The Enable and TxNRx pins change only while the MMCM is locked. */
+    ret = noos_startMmcm(&locked);
+    if (ret != 0)
     {
-        ret = ad9361_set_tx_attenuation(phy, 1, cfg->tx_atten_mdb);
+        return ret;
     }
-    return ret;
+    return start_pin_control(phy, cfg->tdd);
 }
 
-/******************************************************************************
-    [docimport ad9361_noos_start]
-*//**
-    @brief Resets and configures the RFIC, and starts the MMCM of the HDL. The
-    gain control mode is manual. At the end, the RFIC is in FDD independent
-    mode, with RX on and TX off. Use ad9361_periph_setRxOn() and
-    ad9361_periph_setTxOn() to change this.
-    @param[in] cfg  Radio settings.
-    @param[out] phy  Driver object for the other functions of the driver. Does
-    not change on error.
-    @return 0 on success. -EINVAL if a setting is out of range. -EIO if a PLL
-    or the MMCM does not lock, or if an SPI transfer fails. Other negative
-    errno from the driver. After an error, the RFIC is in reset.
-    @note Call ad9361_periph_init() first. To start again, call
-    ad9361_remove(phy) and then this function.
-    @note While RX is off, do not change the RX gain or the RX LO frequency.
-    The chip uses a new gain only when RX is on, and an LO change can then give
-    an incorrect gain.
-******************************************************************************/
 int
-ad9361_noos_start(const ad9361_noos_cfg_t *cfg, struct ad9361_rf_phy **phy)
+noos_start(const ad9361_if_cfg_t *cfg, struct ad9361_rf_phy **phy)
 {
-    /* The structure is large. One thread owns the driver. */
+    /* The structure is large. The mutex of ad9361_if protects it. */
     static AD9361_InitParam params;
     struct ad9361_rf_phy *new_phy = NULL;
     int ret;
-
-    if ((cfg == NULL) || (phy == NULL) || (cfg->sample_rate_hz == 0) ||
-        (cfg->tx_atten_mdb > TX_ATTEN_MAX_MDB))
-    {
-        return -EINVAL;
-    }
 
     /* DataClk stops during the reset of the RFIC. */
     ret = ad9361_periph_setMmcmReset(true);
@@ -233,22 +165,33 @@ ad9361_noos_start(const ad9361_noos_cfg_t *cfg, struct ad9361_rf_phy **phy)
         return ret;
     }
 
-    /* The TX attenuation stays at the maximum until TX is off. */
+    /* The default TX attenuation is the maximum. */
     ad9361_noos_defaultParams(&params);
     params.rx_synthesizer_frequency_hz = cfg->rx_lo_hz;
     params.tx_synthesizer_frequency_hz = cfg->tx_lo_hz;
-    params.rf_rx_bandwidth_hz = cfg->bandwidth_hz;
-    params.rf_tx_bandwidth_hz = cfg->bandwidth_hz;
+    params.rf_rx_bandwidth_hz = BASE_BANDWIDTH_HZ;
+    params.rf_tx_bandwidth_hz = BASE_BANDWIDTH_HZ;
     if (cfg->ref_clk_hz != 0)
     {
         params.reference_clk_rate = cfg->ref_clk_hz;
+    }
+    params.ctrl_outs_index = cfg->ctrl_out_pointer;
+    params.two_rx_two_tx_mode_enable = cfg->two_rx_two_tx;
+    /* The driver uses the channel numbers 1 and 2. */
+    params.one_rx_one_tx_mode_use_rx_num = cfg->rx_channel + 1;
+    params.one_rx_one_tx_mode_use_tx_num = cfg->tx_channel + 1;
+    if (cfg->tdd)
+    {
+        /* The two LO PLLs operate all the time. */
+        params.frequency_division_duplex_mode_enable = 0;
+        params.tdd_use_dual_synth_mode_enable = 1;
     }
 
     ret = ad9361_init(&new_phy, &params);
     if (ret != 0)
     {
         LOG_ERR("ad9361_init failed (%d).", ret);
-        stop_chip();
+        noos_stopChip();
         return ret;
     }
 
@@ -261,7 +204,7 @@ ad9361_noos_start(const ad9361_noos_cfg_t *cfg, struct ad9361_rf_phy **phy)
     if (ret != 0)
     {
         ad9361_remove(new_phy);
-        stop_chip();
+        noos_stopChip();
         return ret;
     }
 

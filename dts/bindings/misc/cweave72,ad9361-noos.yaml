@@ -4,7 +4,7 @@ description: |
   Board wiring of an AD9361, AD9363, or AD9364 for the ad9361_noos module. The
   properties with the prefix "adi," have the same name and function as the
   properties of the ADI Linux driver. The application gives the radio settings
-  (ad9361_noos_cfg_t), not this node.
+  (ad9361_if_cfg_t), not this node.
 
 compatible: "cweave72,ad9361-noos"
 

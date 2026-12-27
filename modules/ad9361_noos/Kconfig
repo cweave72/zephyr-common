@@ -1,11 +1,11 @@
 config AD9361_NOOS
-	bool "Enable the ad9361_noos lib"
+	bool "Control interface and driver of the AD9361"
 	depends on DT_HAS_CWEAVE72_AD9361_NOOS_ENABLED
 	select AD9361_PERIPH
 	help
-	  The Analog Devices no-OS driver for the AD9361, AD9363, and AD9364.
-	  The driver uses the ad9361_periph module for SPI and chip reset. It
-	  needs heap memory from the C library
+	  The interface ad9361_if, which controls the AD9361, AD9363, and
+	  AD9364. It owns the Analog Devices no-OS driver and the ad9361_periph
+	  module. The driver needs heap memory from the C library
 	  (CONFIG_COMMON_LIBC_MALLOC_ARENA_SIZE). The board devicetree must have
 	  a node with the compatible cweave72,ad9361-noos.
 
@@ -38,6 +38,16 @@ config AD9361_NOOS_VERBOSE
 config AD9361_NOOS_DEBUG
 	bool "Print the debug messages of the no-OS driver"
 	depends on AD9361_NOOS_VERBOSE
+
+config AD9361_RPC
+	bool "RPC callset of the RFIC"
+	depends on NANOPB
+	depends on PBGENERIC
+	depends on PROTORPC
+	help
+	  ProtoRpc callset ad9361 for the remote control of the RFIC. The
+	  callset has no access protection: each host that reaches the RPC
+	  server can turn the transmitter on.
 
 endif # AD9361_NOOS
 
