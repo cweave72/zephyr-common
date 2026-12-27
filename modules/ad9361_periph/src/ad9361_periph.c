@@ -50,7 +50,9 @@ value of the bits that bits 31..1 select. The other bits do not change.
 STATUS (0x10): Interface status.
   RX_OVF and TX_UNF stay set until software clears them or the RF domain
   resets. A clear operation crosses to RfClk and requires a running DataClk.
-  [31:3]  Reserved.
+  [31:16] Reserved.
+  [15:8]  CTRL_OUT RO. Levels of the CtrlOut pins.
+  [7:3]   Reserved.
   [2]     TX_UNF  W1C. 1 = TX FIFO was empty after the first TX sample.
   [1]     RX_OVF  W1C. 1 = RX FIFO was full and the module dropped a sample.
   [0]     LOCKED  RO.  1 = MMCM is locked. */
@@ -84,6 +86,20 @@ STATUS (0x10): Interface status.
 #define PERIPH_STATUS_TXUNF         ((uint32_t)(0x1) << 2)
 #define PERIPH_STATUS_RXOVF         ((uint32_t)(0x1) << 1)
 #define PERIPH_STATUS_MMCM_LOCKED   ((uint32_t)(0x1))
+#define PERIPH_STATUS_CTRL_OUT_GET(status)  ((uint8_t)((status) >> 8))
+
+/* CtrlOut pins when the RFIC register 0x035 is
+   AD9361_PERIPH_CTRL_OUT_OVERRANGE. */
+#define CTRL_OUT_RX1_LMT_HIGH       (0x1 << 6)
+#define CTRL_OUT_RX1_ADC_HIGH       (0x1 << 5)
+#define CTRL_OUT_RX2_LMT_HIGH       (0x1 << 2)
+#define CTRL_OUT_RX2_ADC_HIGH       (0x1 << 1)
+
+/* RFIC register with the resets of the peak detectors. Bits 5..0 are the small
+   LMT threshold. */
+#define RFIC_REG_PD_RESET           0x107
+#define RFIC_PD_RESET_RX1           (0x1 << 6)
+#define RFIC_PD_RESET_RX2           (0x1 << 7)
 
 /* Time limit of one SPI transaction. The maximum is approximately 128 us
    (DIV = 255, 100 MHz SysClk). */
@@ -425,6 +441,123 @@ ad9361_periph_isLocked(bool *locked)
         ((ret = PERIPH_PEEK(PERIPH_STATUS, &status)) == 0))
     {
         *locked = ((status & PERIPH_STATUS_MMCM_LOCKED) != 0);
+    }
+    unlock();
+
+    return ret;
+}
+
+/******************************************************************************
+    [docimport ad9361_periph_getCtrlOut]
+*//**
+    @brief Reads the CtrlOut pins of the RFIC. The RFIC register 0x035 selects
+    the signals on the pins.
+    @param[out] value  Pin levels. Bit 0 is CtrlOut(0). Does not change on
+    error.
+    @return 0 on success. -EINVAL if the driver is not initialized.
+    @note A bitstream without the field CTRL_OUT gives 0.
+******************************************************************************/
+int
+ad9361_periph_getCtrlOut(uint8_t *value)
+{
+    uint32_t status;
+    int ret;
+
+    lock();
+    if (((ret = check_init()) == 0) &&
+        ((ret = PERIPH_PEEK(PERIPH_STATUS, &status)) == 0))
+    {
+        *value = PERIPH_STATUS_CTRL_OUT_GET(status);
+    }
+    unlock();
+
+    return ret;
+}
+
+/******************************************************************************
+    [docimport ad9361_periph_getOverRange]
+*//**
+    @brief Reads the over-range flags from the CtrlOut pins. The RFIC holds a
+    flag until the RX gain changes or resetPeakDetectors() resets it. The read
+    does not use SPI.
+    @param[out] flags  Flags. Does not change if the read fails.
+    @param[in] clear  true: also reset the peak detectors of the channels that
+    have a flag. If no flag is set, there is no SPI transfer.
+    @return 0 on success. -EINVAL if the driver is not initialized. Other
+    negative errno if the reset fails. The flags are then correct.
+    @note The flags are correct only if the RFIC register 0x035 is
+    AD9361_PERIPH_CTRL_OUT_OVERRANGE. The function does not check this.
+    @note With clear, the function can lose an over-range that occurs between
+    the read and the reset. See also the note of resetPeakDetectors().
+******************************************************************************/
+int
+ad9361_periph_getOverRange(ad9361_periph_overrange_t *flags, bool clear)
+{
+    uint8_t pins;
+    int ret;
+
+    lock();
+    if ((ret = ad9361_periph_getCtrlOut(&pins)) == 0)
+    {
+        flags->rx1_lmt_high = ((pins & CTRL_OUT_RX1_LMT_HIGH) != 0);
+        flags->rx1_adc_high = ((pins & CTRL_OUT_RX1_ADC_HIGH) != 0);
+        flags->rx2_lmt_high = ((pins & CTRL_OUT_RX2_LMT_HIGH) != 0);
+        flags->rx2_adc_high = ((pins & CTRL_OUT_RX2_ADC_HIGH) != 0);
+
+        if (clear)
+        {
+            ret = ad9361_periph_resetPeakDetectors(
+                flags->rx1_lmt_high || flags->rx1_adc_high,
+                flags->rx2_lmt_high || flags->rx2_adc_high);
+        }
+    }
+    unlock();
+
+    return ret;
+}
+
+/******************************************************************************
+    [docimport ad9361_periph_resetPeakDetectors]
+*//**
+    @brief Resets the peak detectors of the RFIC. This clears the over-range
+    flags. A flag comes back immediately if the overload continues.
+    @param[in] rx1  true: reset the detectors of RX1.
+    @param[in] rx2  true: reset the detectors of RX2.
+    @return 0 on success. The errors are the same as for regRead and regWrite.
+    @note The function changes the RFIC register 0x107, which the no-OS driver
+    also changes. If the application uses that driver, call this function from
+    the thread that owns the driver, or use ad9361_if.
+******************************************************************************/
+int
+ad9361_periph_resetPeakDetectors(bool rx1, bool rx2)
+{
+    uint8_t mask = (rx1 ? RFIC_PD_RESET_RX1 : 0) |
+        (rx2 ? RFIC_PD_RESET_RX2 : 0);
+    uint8_t reg;
+    int ret;
+
+    if (mask == 0)
+    {
+        return 0;
+    }
+
+    lock();
+    if ((ret = ad9361_periph_regRead(RFIC_REG_PD_RESET, &reg)) == 0)
+    {
+        reg &= ~(RFIC_PD_RESET_RX1 | RFIC_PD_RESET_RX2);
+        ret = ad9361_periph_regWrite(RFIC_REG_PD_RESET, reg | mask);
+
+        /* Always release the reset. A write that failed can have an effect. */
+        for (int i = 0; i < 2; i++)
+        {
+            int ret2 = ad9361_periph_regWrite(RFIC_REG_PD_RESET, reg);
+
+            ret = (ret != 0) ? ret : ret2;
+            if (ret2 == 0)
+            {
+                break;
+            }
+        }
     }
     unlock();
 

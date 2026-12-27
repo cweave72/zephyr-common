@@ -10,6 +10,19 @@
 #include <stdbool.h>
 #include "fpga_reg.h"
 
+/** @brief Value of the RFIC register 0x035 (Control Output Pointer) that
+    ad9361_periph_getOverRange() needs. */
+#define AD9361_PERIPH_CTRL_OUT_OVERRANGE    0x03
+
+/** @brief Over-range flags of the RFIC. LMT is the LNA, mixer, and TIA. */
+typedef struct ad9361_periph_overrange_t
+{
+    bool rx1_lmt_high;
+    bool rx1_adc_high;
+    bool rx2_lmt_high;
+    bool rx2_adc_high;
+} ad9361_periph_overrange_t;
+
 /******************************************************************************
     [docexport ad9361_periph_setClkDiv]
 *//**
@@ -119,6 +132,53 @@ ad9361_periph_setTxOn(bool on);
 ******************************************************************************/
 int
 ad9361_periph_isLocked(bool *locked);
+
+/******************************************************************************
+    [docexport ad9361_periph_getCtrlOut]
+*//**
+    @brief Reads the CtrlOut pins of the RFIC. The RFIC register 0x035 selects
+    the signals on the pins.
+    @param[out] value  Pin levels. Bit 0 is CtrlOut(0). Does not change on
+    error.
+    @return 0 on success. -EINVAL if the driver is not initialized.
+    @note A bitstream without the field CTRL_OUT gives 0.
+******************************************************************************/
+int
+ad9361_periph_getCtrlOut(uint8_t *value);
+
+/******************************************************************************
+    [docexport ad9361_periph_getOverRange]
+*//**
+    @brief Reads the over-range flags from the CtrlOut pins. The RFIC holds a
+    flag until the RX gain changes or resetPeakDetectors() resets it. The read
+    does not use SPI.
+    @param[out] flags  Flags. Does not change if the read fails.
+    @param[in] clear  true: also reset the peak detectors of the channels that
+    have a flag. If no flag is set, there is no SPI transfer.
+    @return 0 on success. -EINVAL if the driver is not initialized. Other
+    negative errno if the reset fails. The flags are then correct.
+    @note The flags are correct only if the RFIC register 0x035 is
+    AD9361_PERIPH_CTRL_OUT_OVERRANGE. The function does not check this.
+    @note With clear, the function can lose an over-range that occurs between
+    the read and the reset. See also the note of resetPeakDetectors().
+******************************************************************************/
+int
+ad9361_periph_getOverRange(ad9361_periph_overrange_t *flags, bool clear);
+
+/******************************************************************************
+    [docexport ad9361_periph_resetPeakDetectors]
+*//**
+    @brief Resets the peak detectors of the RFIC. This clears the over-range
+    flags. A flag comes back immediately if the overload continues.
+    @param[in] rx1  true: reset the detectors of RX1.
+    @param[in] rx2  true: reset the detectors of RX2.
+    @return 0 on success. The errors are the same as for regRead and regWrite.
+    @note The function changes the RFIC register 0x107, which the no-OS driver
+    also changes. If the application uses that driver, call this function from
+    the thread that owns the driver, or use ad9361_if.
+******************************************************************************/
+int
+ad9361_periph_resetPeakDetectors(bool rx1, bool rx2);
 
 /******************************************************************************
     [docexport ad9361_periph_init]

@@ -40,6 +40,13 @@
 #define CONTROL_TRX_EXT     BIT(5)
 #define STATUS_LOCKED       BIT(0)
 #define STATUS_RX_OVF       BIT(1)
+#define STATUS_CTRL_OUT(pins)   ((uint32_t)(pins) << 8)
+
+/* RFIC register with the resets of the peak detectors. */
+#define PD_RESET_ADDR       0x107
+#define PD_RESET_RX1        BIT(6)
+#define PD_RESET_RX2        BIT(7)
+#define SMALL_LMT_THRESH    0x2b
 
 /* Product ID register of the RFIC. */
 #define ID_ADDR     0x037
@@ -48,9 +55,11 @@
 /* SPI_TIMEOUT_US of the driver is 200. */
 #define SPI_TIME_SHORT_US   5
 #define SPI_TIME_LONG_US    2000
+/* Longer than two time limits, but shorter than three. */
+#define SPI_TIME_TIMEOUT_US 500
 
 /* Number of functions that need an initialized driver. */
-#define NUM_CALLS   9
+#define NUM_CALLS   12
 
 static fpga_reg_t reg;
 
@@ -65,6 +74,7 @@ static uint32_t spi_busy_us;
 /* Controls of the model. */
 static uint32_t spi_time_us;
 static uint32_t stall_at_poll;
+static uint32_t slow_start;     /* SPI transfer that is slow (1 = first). */
 
 /* Records of the model. */
 static uint32_t num_starts;
@@ -72,6 +82,7 @@ static uint32_t num_polls;
 static uint32_t num_bus_errors;
 static uint32_t num_control_reads;
 static uint32_t num_control_writes;
+static uint8_t pd_resets;       /* Peak detector resets that software set. */
 
 /* Results of the calls before the first init. */
 static int uninit_ret[NUM_CALLS];
@@ -89,6 +100,10 @@ model_busy(void)
         if ((cmd & SPI_CTRL_W_NR) != 0)
         {
             chip[SPI_CTRL_ADDR(cmd)] = (uint8_t)cmd;
+            if (SPI_CTRL_ADDR(cmd) == PD_RESET_ADDR)
+            {
+                pd_resets |= cmd & (PD_RESET_RX1 | PD_RESET_RX2);
+            }
         }
         else
         {
@@ -179,8 +194,9 @@ __wrap_fpga_reg_writeArray32(
     {
         spi_active = true;
         spi_start_cyc = k_cycle_get_32();
-        spi_busy_us = spi_time_us;
         num_starts++;
+        spi_busy_us = (num_starts == slow_start) ? SPI_TIME_TIMEOUT_US :
+            spi_time_us;
     }
     return 0;
 }
@@ -209,6 +225,7 @@ __wrap_fpga_reg_writebit(
 static void
 call_all(int *ret)
 {
+    ad9361_periph_overrange_t flags;
     uint8_t data;
     bool locked;
 
@@ -221,6 +238,9 @@ call_all(int *ret)
     ret[6] = ad9361_periph_setTxOn(true);
     ret[7] = ad9361_periph_isLocked(&locked);
     ret[8] = ad9361_periph_setTrxExtCtrl(true);
+    ret[9] = ad9361_periph_getCtrlOut(&data);
+    ret[10] = ad9361_periph_getOverRange(&flags, false);
+    ret[11] = ad9361_periph_resetPeakDetectors(true, true);
 }
 
 /* Runs one time, before the first init. */
@@ -240,10 +260,13 @@ before_each(void *fixture)
     memset(chip, 0, sizeof(chip));
     regs[CONTROL_REG / 4] = CONTROL_MMCM_RST;
     chip[ID_ADDR] = ID_VAL;
+    chip[PD_RESET_ADDR] = SMALL_LMT_THRESH;
+    pd_resets = 0;
     spi_rddata = 0;
     spi_active = false;
     spi_time_us = SPI_TIME_SHORT_US;
     stall_at_poll = 0;
+    slow_start = 0;
 
     zassert_ok(fpga_reg_init(&reg, TEST_BASE, TEST_SIZE));
     zassert_ok(ad9361_periph_init(&reg));
@@ -439,4 +462,116 @@ ZTEST(ad9361_periph_tests, test_is_locked)
     regs[STATUS_REG / 4] = STATUS_LOCKED;
     zassert_ok(ad9361_periph_isLocked(&locked));
     zassert_true(locked);
+}
+
+ZTEST(ad9361_periph_tests, test_ctrl_out)
+{
+    uint8_t pins = 0xff;
+
+    zassert_ok(ad9361_periph_getCtrlOut(&pins));
+    zassert_equal(pins, 0);
+
+    /* The other bits of the register have no effect. */
+    regs[STATUS_REG / 4] = 0xffff00ff | STATUS_CTRL_OUT(0xa5);
+    zassert_ok(ad9361_periph_getCtrlOut(&pins));
+    zassert_equal(pins, 0xa5);
+    zassert_equal(num_starts, 0);
+}
+
+ZTEST(ad9361_periph_tests, test_over_range)
+{
+    ad9361_periph_overrange_t flags;
+
+    for (uint32_t bit = 0; bit < 8; bit++)
+    {
+        memset(&flags, 0xff, sizeof(flags));
+        regs[STATUS_REG / 4] = STATUS_LOCKED | STATUS_CTRL_OUT(BIT(bit));
+        zassert_ok(ad9361_periph_getOverRange(&flags, false));
+        zassert_equal(flags.rx1_lmt_high, bit == 6);
+        zassert_equal(flags.rx1_adc_high, bit == 5);
+        zassert_equal(flags.rx2_lmt_high, bit == 2);
+        zassert_equal(flags.rx2_adc_high, bit == 1);
+    }
+    zassert_equal(num_starts, 0, "SPI transfer without clear");
+}
+
+ZTEST(ad9361_periph_tests, test_over_range_clear)
+{
+    static const struct
+    {
+        uint8_t pins;
+        uint8_t resets;
+    } cases[] = {
+        {0x00, 0},
+        {0x99, 0},      /* Pins without an over-range flag of this function. */
+        {0x40, PD_RESET_RX1},
+        {0x20, PD_RESET_RX1},
+        {0x04, PD_RESET_RX2},
+        {0x02, PD_RESET_RX2},
+        {0x66, PD_RESET_RX1 | PD_RESET_RX2},
+    };
+    ad9361_periph_overrange_t flags;
+
+    for (uint32_t i = 0; i < ARRAY_SIZE(cases); i++)
+    {
+        pd_resets = 0;
+        num_starts = 0;
+        regs[STATUS_REG / 4] = STATUS_CTRL_OUT(cases[i].pins);
+        zassert_ok(ad9361_periph_getOverRange(&flags, true));
+        zassert_equal(flags.rx1_lmt_high, (cases[i].pins & 0x40) != 0);
+        zassert_equal(flags.rx2_adc_high, (cases[i].pins & 0x02) != 0);
+        zassert_equal(pd_resets, cases[i].resets, "case %u", i);
+        zassert_equal(num_starts, (cases[i].resets != 0) ? 3 : 0);
+        zassert_equal(chip[PD_RESET_ADDR], SMALL_LMT_THRESH);
+    }
+}
+
+ZTEST(ad9361_periph_tests, test_over_range_clear_error)
+{
+    ad9361_periph_overrange_t flags = {0};
+
+    /* The SPI does not complete. The flags are correct. */
+    spi_time_us = SPI_TIME_LONG_US;
+    regs[STATUS_REG / 4] = STATUS_CTRL_OUT(0x40);
+    zassert_equal(ad9361_periph_getOverRange(&flags, true), -ETIMEDOUT);
+    zassert_true(flags.rx1_lmt_high);
+    zassert_false(flags.rx1_adc_high);
+    k_busy_wait(2 * SPI_TIME_LONG_US);
+}
+
+ZTEST(ad9361_periph_tests, test_reset_peak_detectors)
+{
+    zassert_ok(ad9361_periph_resetPeakDetectors(false, false));
+    zassert_equal(num_starts, 0);
+
+    zassert_ok(ad9361_periph_resetPeakDetectors(true, false));
+    zassert_equal(pd_resets, PD_RESET_RX1);
+    zassert_equal(chip[PD_RESET_ADDR], SMALL_LMT_THRESH);
+
+    pd_resets = 0;
+    zassert_ok(ad9361_periph_resetPeakDetectors(false, true));
+    zassert_equal(pd_resets, PD_RESET_RX2);
+
+    /* The function also releases a reset that was already set. */
+    chip[PD_RESET_ADDR] = SMALL_LMT_THRESH | PD_RESET_RX2;
+    zassert_ok(ad9361_periph_resetPeakDetectors(true, false));
+    zassert_equal(chip[PD_RESET_ADDR], SMALL_LMT_THRESH);
+}
+
+/* An error at each step must not hold the detectors in reset. */
+ZTEST(ad9361_periph_tests, test_reset_peak_detectors_error)
+{
+    uint8_t val;
+
+    for (uint32_t step = 1; step <= 3; step++)
+    {
+        num_starts = 0;
+        slow_start = step;
+        zassert_equal(ad9361_periph_resetPeakDetectors(true, true),
+            -ETIMEDOUT, "step %u", step);
+        k_busy_wait(2 * SPI_TIME_TIMEOUT_US);
+        slow_start = 0;
+        zassert_ok(ad9361_periph_regRead(PD_RESET_ADDR, &val));
+        zassert_equal(val, SMALL_LMT_THRESH, "step %u: 0x%02x", step, val);
+    }
 }
