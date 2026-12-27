@@ -46,4 +46,8 @@ function(nanopb_build_sources target)
 
     zephyr_nanopb_sources(${libname} ${protofiles})
 
+    # Generate the headers before the compiler starts. The application and all
+    # Zephyr libraries depend on zephyr_generated_headers.
+    add_dependencies(zephyr_generated_headers nanopb_generated_headers)
+
 endfunction()
