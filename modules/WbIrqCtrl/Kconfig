@@ -1,6 +1,6 @@
 config WBIRQCTRL
 	bool "Enable the WbIrqCtrl lib"
-	select FPGA_REG
+	depends on FPGA_REG
 	help
 	  Driver for the WbIrqCtrl HDL module (Wishbone IRQ controller). The
 	  application connects WbIrqCtrl_ISR() to the GIC interrupt of the

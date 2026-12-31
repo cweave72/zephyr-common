@@ -8,7 +8,7 @@ connects to the module registers with an `fpga_reg_t` object.
 
 | Option                       | Default | Description                                      |
 | ---------------------------- | ------- | ------------------------------------------------ |
-| `CONFIG_WBIRQCTRL`           | n       | Enable the module. Selects `CONFIG_FPGA_REG`.    |
+| `CONFIG_WBIRQCTRL`           | n       | Enable the module. Needs `CONFIG_FPGA_REG=y`.    |
 | `CONFIG_WBIRQCTRL_NUM_IRQS`  | 31      | Set to the `NUM_IRQS` generic of the HDL module. |
 | `CONFIG_WBIRQCTRL_LOG_LEVEL` | default | Log level.                                       |
 
