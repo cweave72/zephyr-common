@@ -1,0 +1,46 @@
+config AXIDMASG
+	bool "Enable the Axi DMA Scatter-gather lib"
+	depends on FPGA_REG
+	depends on NOCACHE_MEMORY
+
+if AXIDMASG
+
+config AXIDMASG_NUM_DESCR
+	int "Number of descriptors to allocate"
+	range 3 31
+	default 16
+
+config AXIDMASG_NUM_DATABLKS
+	int "The number of 64-byte data blocks per buffer."
+	range 1 255
+	default 128
+	help
+	  Data buffers must be sized to multiples of 64-bytes to keep buffers within 
+	  an entire 64-byte cache line. Each buffer size will be this value*64.
+
+config AXIDMASG_USE_CACHED_BUFFERS
+	bool "Use cached memory for data buffers."
+	help
+	  Use cached buffers for dma data. Unsafe when used over AXI HP0. Only use over ACP.
+
+config AXIDMASG_RX_HANDLER_STACK
+	int "Stack size for the rx handler thread."
+	default 2048
+
+config AXIDMASG_RX_HANDLER_PRIO
+	int "Thread priority for the rx handler thread."
+	default 1
+
+config AXIDMASG_TX_HANDLER_STACK
+	int "Stack size for the tx handler thread."
+	default 2048
+
+config AXIDMASG_TX_HANDLER_PRIO
+	int "Thread priority for the tx handler thread."
+	default 1
+
+endif
+
+module = AXIDMASG
+module-str = "AxiDmaSg"
+source "subsys/logging/Kconfig.template.log_config"
