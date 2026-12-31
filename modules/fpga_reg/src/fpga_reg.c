@@ -42,6 +42,12 @@ check_access(fpga_reg_t *reg, uint32_t offset, uint32_t len, bool keyhole)
 {
     uint64_t end;
 
+    if (!reg)
+    {
+        LOG_ERR("Register object is NULL.");
+        return -EINVAL;
+    }
+
     if (!reg->mapped)
     {
         LOG_ERR("Register space is not mapped.");
